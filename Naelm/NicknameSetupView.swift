@@ -27,10 +27,9 @@ struct NicknameSetupView: View {
     @State private var isSaving: Bool = false
     @State private var errorMessage: String? = nil
 
-    /// 유효성 검사: 2~10자, 공백 불포함
+    /// 유효성 검사: 2~10자 한글/영문/숫자만 허용
     private var isValid: Bool {
-        let trimmed = nickname.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.count >= 2 && trimmed.count <= 10 && !trimmed.contains(where: \.isWhitespace)
+        FriendService.isValidNickname(nickname)
     }
 
     var body: some View {

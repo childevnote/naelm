@@ -46,13 +46,11 @@ struct VocabularyStudyView: View {
                 ProgressView("카드 준비 중...")
             } else if showLessonComplete, let result = lessonResult {
                 LessonCompleteView(result: result) {
-                    showLessonComplete = false
                     dismiss()
                 }
             } else if viewModel.isSessionComplete {
                 // 완료 직후 LessonCompleteView로 전환 전 빈 상태
                 Color.clear
-                    .onAppear { buildAndShowResult() }
             } else if viewModel.cardDeck.isEmpty {
                 emptyDeckView
             } else {
@@ -76,6 +74,9 @@ struct VocabularyStudyView: View {
                     SwipeableCardStack(
                         items: viewModel.cardDeck,
                         externalSwipeTrigger: $autoSwipeTrigger,
+                        onSwipeStart: {
+                            viewModel.stopTimer()
+                        },
                         onSwiped: { vocab, direction in
                             isCurrentCardFlipped = false
                             if direction == .left && viewModel.timerEnabled { showSpeedFeedback() }
@@ -169,6 +170,11 @@ struct VocabularyStudyView: View {
             Button("나가기", role: .destructive) { dismiss() }
         } message: {
             Text("지금까지 학습한 내용은 저장되지 않습니다.\n저장한 단어(★)는 그대로 유지됩니다.")
+        }
+        .onChange(of: viewModel.isSessionComplete) { _, complete in
+            if complete && !showLessonComplete {
+                buildAndShowResult()
+            }
         }
         .onChange(of: showLeaveAlert) { _, isShowing in
             if isShowing {

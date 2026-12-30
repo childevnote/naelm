@@ -57,8 +57,6 @@ private nonisolated enum CKRecordField {
     static let opponentPublicID = "opponentPublicID"
     static let opponentNickname = "opponentNickname"
     
-    // 연락처 기반 매칭을 위한 해시 배열 (전화번호, 이메일 해시)
-    static let contactHashes = "contactHashes"
     // 월간 XP 기준 월 (yyyy-MM)
     static let monthlyXPMonth = "monthlyXPMonth"
 }
@@ -78,7 +76,6 @@ struct PublicUserInfo: Identifiable {
     let streak: Int           // 연속 학습일
     let weeklyXP: Int         // 이번 주 XP
     let recordName: String    // CKRecord.ID.recordName (업데이트용)
-    let contactHashes: [String] // 매칭용 해시 배열
     var monthlyXPMonth: String? = nil
 }
 
@@ -140,10 +137,11 @@ final class FriendService {
         return isLikelyPublicID(lower) ? lower : hashedPublicID(from: userIDOrPublicID)
     }
     
-    /// 전화번호나 이메일 등의 개인정보를 해시(SHA-256)하여 반환합니다.
-    nonisolated static func hashContactIdentifier(_ value: String) -> String {
-        let digest = SHA256.hash(data: Data(value.utf8))
-        return digest.map { String(format: "%02x", $0) }.joined()
+    /// 닉네임 유효성 검사: 2~10자 한글/영문/숫자만 허용 (제어/제로폭/공백/특수문자 차단)
+    nonisolated static func isValidNickname(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed == raw, (2...10).contains(trimmed.count) else { return false }
+        return trimmed.range(of: "^[가-힣a-zA-Z0-9]{2,10}$", options: .regularExpression) != nil
     }
 
     /// UserPublicProfile 레코드 이름 (해시 기반)
@@ -185,8 +183,7 @@ final class FriendService {
         weeklyXP: Int = 0,
         estimatedLevel: Int = 0,
         targetScore: Int = 700,
-        friendCode: String? = nil,
-        contactHashes: [String] = []
+        friendCode: String? = nil
     ) async throws {
         let publicID = Self.publicID(from: userID)
         let normalizedCode = Self.normalizedFriendCode(friendCode ?? Self.friendCode(from: publicID))
@@ -206,14 +203,11 @@ final class FriendService {
         record[CKRecordField.friendCode] = normalizedCode as CKRecordValue
         record[CKRecordField.estimatedLevel] = Int64(estimatedLevel) as CKRecordValue
         record[CKRecordField.targetScore] = Int64(targetScore) as CKRecordValue
-        record[CKRecordField.monthlyXP] = Int64(monthlyXP) as CKRecordValue
+        record[CKRecordField.monthlyXP] = Int64(max(0, monthlyXP)) as CKRecordValue
         record[CKRecordField.monthlyXPMonth] = Self.currentMonthString() as CKRecordValue
-        record[CKRecordField.totalXP] = Int64(totalXP) as CKRecordValue
-        record[CKRecordField.streak] = Int64(streak) as CKRecordValue
-        record[CKRecordField.weeklyXP] = Int64(weeklyXP) as CKRecordValue
-        if !contactHashes.isEmpty {
-            record[CKRecordField.contactHashes] = contactHashes as CKRecordValue
-        }
+        record[CKRecordField.totalXP] = Int64(max(0, totalXP)) as CKRecordValue
+        record[CKRecordField.streak] = Int64(max(0, streak)) as CKRecordValue
+        record[CKRecordField.weeklyXP] = Int64(max(0, weeklyXP)) as CKRecordValue
         record[CKRecordField.updatedAt] = Date() as CKRecordValue
 
         do {
@@ -221,14 +215,14 @@ final class FriendService {
             do {
                 try await upsertFriendCodeIndex(friendCode: normalizedCode, publicID: publicID)
             } catch {
-                AppLogger.friend.warning("[PublicProfileUpsert] friend code index 비활성(fallback): \(error.localizedDescription, privacy: .public)")
+                AppLogger.friend.warning("[PublicProfileUpsert] friend code index 비활성(fallback): \(error.localizedDescription)")
             }
         } catch let ckError as CKError where ckError.code == .invalidArguments {
             // Production schema에 신규 필드가 아직 배포되지 않은 경우 1차로 friendCode를 유지하고 선택 필드만 제외
             Self.stripOptionalFieldsForSchemaFallback(record, includeFriendCode: false)
             do {
                 try await publicDB.save(record)
-                AppLogger.friend.warning("[PublicProfileUpsert] schema fallback(1차) 적용: estimatedLevel/targetScore/contactHashes/monthlyXPMonth 제외, friendCode 유지")
+                AppLogger.friend.warning("[PublicProfileUpsert] schema fallback(1차) 적용: estimatedLevel/targetScore/monthlyXPMonth 제외, friendCode 유지")
             } catch let fallbackError as CKError where fallbackError.code == .invalidArguments {
                 // 2차 fallback: friendCode 필드 자체도 미배포인 경우에만 제외 후 재저장
                 Self.stripOptionalFieldsForSchemaFallback(record, includeFriendCode: true)
@@ -238,7 +232,7 @@ final class FriendService {
             do {
                 try await upsertFriendCodeIndex(friendCode: normalizedCode, publicID: publicID)
             } catch {
-                AppLogger.friend.warning("[PublicProfileUpsert] friend code index 비활성(fallback): \(error.localizedDescription, privacy: .public)")
+                AppLogger.friend.warning("[PublicProfileUpsert] friend code index 비활성(fallback): \(error.localizedDescription)")
             }
         }
     }
@@ -251,7 +245,6 @@ final class FriendService {
     ) {
         record[CKRecordField.estimatedLevel] = nil
         record[CKRecordField.targetScore] = nil
-        record[CKRecordField.contactHashes] = nil
         record[CKRecordField.monthlyXPMonth] = nil
         if includeFriendCode {
             record[CKRecordField.friendCode] = nil
@@ -279,7 +272,6 @@ final class FriendService {
             CKRecordField.totalXP,
             CKRecordField.streak,
             CKRecordField.weeklyXP,
-            CKRecordField.contactHashes,
         ]
 
         // CloudKit에서 [cd] 수식어는 tokenized 인덱스가 필요하므로
@@ -312,7 +304,7 @@ final class FriendService {
                     .prefix(20)
                     .map { $0 }
             } catch let ckError as CKError {
-                AppLogger.friend.warning("[FriendSearch] predicate 실패(\(ckError.code.rawValue, privacy: .public)): \(ckError.localizedDescription, privacy: .public)")
+                AppLogger.friend.warning("[FriendSearch] predicate 실패(\(ckError.code.rawValue, privacy: .public)): \(ckError.localizedDescription)")
                 // 다음 predicate 전략 시도
                 continue
             }
@@ -343,7 +335,6 @@ final class FriendService {
             CKRecordField.totalXP,
             CKRecordField.streak,
             CKRecordField.weeklyXP,
-            CKRecordField.contactHashes,
         ]
 
         do {
@@ -356,85 +347,12 @@ final class FriendService {
             }
         } catch let ckError as CKError {
             // CloudKit schema에서 friendCode를 Queryable로 배포하지 않은 경우(code:12) fallback으로 계속 진행
-            AppLogger.friend.warning("[FriendCodeLookup] code query fallback(\(ckError.code.rawValue, privacy: .public)): \(ckError.localizedDescription, privacy: .public)")
+            AppLogger.friend.warning("[FriendCodeLookup] code query fallback(\(ckError.code.rawValue, privacy: .public)): \(ckError.localizedDescription)")
         }
 
         // 백필 전 레코드 대응: friendCode 필드가 비어있는 기존 프로필을 클라이언트 계산값으로 보정
         let fallbackProfiles = try await fetchAllPublicProfiles(limit: 300, desiredKeys: desiredKeys)
         return fallbackProfiles.first { Self.friendCode(from: $0.publicID) == normalized }
-    }
-
-    /// 연락처에서 추출한 친구코드 목록을 일괄 조회합니다.
-    func lookupUsers(friendCodes: [String], excludingUserID: String? = nil) async -> [PublicUserInfo] {
-        let uniqueCodes = Set(friendCodes.map(Self.normalizedFriendCode).filter { $0.count == 14 })
-        guard !uniqueCodes.isEmpty else { return [] }
-
-        let excludingPublicID = excludingUserID.map(Self.publicID(from:))
-        var users: [PublicUserInfo] = []
-        await withTaskGroup(of: PublicUserInfo?.self) { group in
-            for code in uniqueCodes {
-                group.addTask {
-                    try? await self.lookupUser(friendCode: code)
-                }
-            }
-            for await info in group {
-                guard let info else { continue }
-                if info.publicID == excludingPublicID { continue }
-                users.append(info)
-            }
-        }
-
-        let deduplicated = Dictionary(grouping: users, by: { $0.publicID }).compactMap { $0.value.first }
-        return deduplicated.sorted { $0.nickname.localizedCaseInsensitiveCompare($1.nickname) == .orderedAscending }
-    }
-    
-    /// 여러 연락처 해시(전화번호/이메일 해시)를 기반으로 사용자 목록을 조회합니다. (현업 스탠다드 로직)
-    func findUsersByContactHashes(hashes: [String], excludingUserID: String? = nil) async throws -> [PublicUserInfo] {
-        guard !hashes.isEmpty else { return [] }
-        
-        let desiredKeys = [
-            CKRecordField.publicID,
-            CKRecordField.nickname,
-            CKRecordField.friendCode,
-            CKRecordField.estimatedLevel,
-            CKRecordField.targetScore,
-            CKRecordField.monthlyXP,
-            CKRecordField.totalXP,
-            CKRecordField.streak,
-            CKRecordField.weeklyXP,
-            CKRecordField.contactHashes,
-        ]
-
-        let uniqueHashes = Array(Set(hashes))
-        var allUsers: [PublicUserInfo] = []
-        let excludingPublicID = excludingUserID.map(Self.publicID(from:))
-
-        // CloudKit IN 쿼리는 250개 제약이 있으므로 청크 단위로 검색
-        let chunkSize = 200
-        for i in stride(from: 0, to: uniqueHashes.count, by: chunkSize) {
-            let chunk = Array(uniqueHashes[i..<min(i + chunkSize, uniqueHashes.count)])
-            let predicate = NSPredicate(format: "ANY %K IN %@", CKRecordField.contactHashes, chunk)
-            let query = CKQuery(recordType: CKRecordType.userPublicProfile, predicate: predicate)
-            
-            do {
-                let (results, _) = try await publicDB.records(matching: query, desiredKeys: desiredKeys, resultsLimit: 100)
-                let profiles = results.compactMap { _, result -> PublicUserInfo? in
-                    guard let record = try? result.get() else { return nil }
-                    let profile = Self.parsePublicProfile(record)
-                    // 본인은 제외
-                    if let profile, profile.publicID != excludingPublicID {
-                        return profile
-                    }
-                    return nil
-                }
-                allUsers.append(contentsOf: profiles)
-            } catch let ckError as CKError {
-                AppLogger.friend.warning("[ContactHashMatching] query failed(\(ckError.code.rawValue, privacy: .public)): \(ckError.localizedDescription, privacy: .public)")
-            }
-        }
-        
-        let deduplicated = Dictionary(grouping: allUsers, by: { $0.publicID }).compactMap { $0.value.first }
-        return deduplicated.sorted { $0.nickname.localizedCaseInsensitiveCompare($1.nickname) == .orderedAscending }
     }
 
     /// 닉네임 중복 여부를 확인합니다. true = 사용 가능.
@@ -463,7 +381,7 @@ final class FriendService {
                 return record[CKRecordField.publicID] as? String
             }
         } catch let ckError as CKError {
-            AppLogger.friend.warning("[NicknameAvailability] query 실패(\(ckError.code.rawValue, privacy: .public)): \(ckError.localizedDescription, privacy: .public)")
+            AppLogger.friend.warning("[NicknameAvailability] query 실패(\(ckError.code.rawValue, privacy: .public)): \(ckError.localizedDescription)")
             // fallback: monthlyXP >= 0 조건으로 전체 조회 후 클라이언트 필터
             let allProfiles = try await fetchAllPublicProfiles(limit: 200, desiredKeys: desiredKeys)
             exactMatches = allProfiles
@@ -508,7 +426,6 @@ final class FriendService {
                     streak: info.streak,
                     weeklyXP: info.weeklyXP,
                     recordName: info.recordName,
-                    contactHashes: info.contactHashes,
                     monthlyXPMonth: currentMonth
                 )
             }
@@ -554,10 +471,10 @@ final class FriendService {
                 CKRecordField.estimatedLevel,
                 CKRecordField.targetScore,
                 CKRecordField.monthlyXP,
+                CKRecordField.monthlyXPMonth,
                 CKRecordField.totalXP,
                 CKRecordField.streak,
                 CKRecordField.weeklyXP,
-                CKRecordField.contactHashes,
             ]
 
             var infos: [PublicUserInfo] = []
@@ -624,6 +541,9 @@ final class FriendService {
     ) async throws -> String {
         let challengerPublicID = Self.publicID(from: fromUserID)
         let opponentPublicID = Self.publicID(from: toPublicID)
+        guard challengerPublicID != opponentPublicID else {
+            throw NSError(domain: "FriendService", code: 400, userInfo: [NSLocalizedDescriptionKey: "자기 자신에게 대결을 요청할 수 없습니다."])
+        }
         let record = CKRecord(recordType: CKRecordType.streakChallenge)
         record[CKRecordField.challengerPublicID] = challengerPublicID as CKRecordValue
         record[CKRecordField.challengerNickname] = fromNickname as CKRecordValue
@@ -695,6 +615,9 @@ final class FriendService {
     ) async throws -> String {
         let fromPublicID = Self.publicID(from: fromUserID)
         let normalizedToPublicID = Self.publicID(from: toPublicID)
+        guard fromPublicID != normalizedToPublicID else {
+            throw NSError(domain: "FriendService", code: 400, userInfo: [NSLocalizedDescriptionKey: "자기 자신에게 친구 요청을 보낼 수 없습니다."])
+        }
         let record = CKRecord(recordType: CKRecordType.friendRequest)
         record[CKRecordField.fromPublicID] = fromPublicID as CKRecordValue
         record[CKRecordField.fromNickname] = fromNickname as CKRecordValue
@@ -788,7 +711,7 @@ final class FriendService {
             do {
                 try await deleteFriendRequests(predicate: predicate)
             } catch {
-                AppLogger.friend.warning("Failed to delete friend requests (\(predicate.predicateFormat, privacy: .public)): \(error.localizedDescription)")
+                AppLogger.friend.warning("Failed to delete friend requests: \(error.localizedDescription)")
             }
         }
 
@@ -800,7 +723,7 @@ final class FriendService {
             do {
                 try await deleteStreakChallenges(predicate: predicate)
             } catch {
-                AppLogger.friend.warning("Failed to delete streak challenges (\(predicate.predicateFormat, privacy: .public)): \(error.localizedDescription)")
+                AppLogger.friend.warning("Failed to delete streak challenges: \(error.localizedDescription)")
             }
         }
     }
@@ -946,14 +869,13 @@ final class FriendService {
         guard let publicID,
               let nickname = record[CKRecordField.nickname] as? String else { return nil }
 
-        let monthlyXP = (record[CKRecordField.monthlyXP] as? Int64).map(Int.init) ?? 0
+        let monthlyXP = max(0, (record[CKRecordField.monthlyXP] as? Int64).map(Int.init) ?? 0)
         let monthlyXPMonth = record[CKRecordField.monthlyXPMonth] as? String
-        let totalXP = (record[CKRecordField.totalXP] as? Int64).map(Int.init) ?? 0
-        let streak = (record[CKRecordField.streak] as? Int64).map(Int.init) ?? 0
-        let weeklyXP = (record[CKRecordField.weeklyXP] as? Int64).map(Int.init) ?? 0
-        let estimatedLevel = (record[CKRecordField.estimatedLevel] as? Int64).map(Int.init) ?? 0
-        let targetScore = (record[CKRecordField.targetScore] as? Int64).map(Int.init) ?? 700
-        let contactHashes = (record[CKRecordField.contactHashes] as? [String]) ?? []
+        let totalXP = max(0, (record[CKRecordField.totalXP] as? Int64).map(Int.init) ?? 0)
+        let streak = max(0, (record[CKRecordField.streak] as? Int64).map(Int.init) ?? 0)
+        let weeklyXP = max(0, (record[CKRecordField.weeklyXP] as? Int64).map(Int.init) ?? 0)
+        let estimatedLevel = max(0, min(5, (record[CKRecordField.estimatedLevel] as? Int64).map(Int.init) ?? 0))
+        let targetScore = max(600, min(990, (record[CKRecordField.targetScore] as? Int64).map(Int.init) ?? 700))
         let friendCode = (record[CKRecordField.friendCode] as? String)
             .map(Self.normalizedFriendCode)
             ?? Self.friendCode(from: publicID)
@@ -969,7 +891,6 @@ final class FriendService {
             streak: streak,
             weeklyXP: weeklyXP,
             recordName: record.recordID.recordName,
-            contactHashes: contactHashes,
             monthlyXPMonth: monthlyXPMonth
         )
     }

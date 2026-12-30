@@ -32,6 +32,10 @@ struct MyPageView: View {
 
     /// 닉네임 미설정 유저 → 닉네임 설정 Sheet 표시
     @State private var showNicknameSetup: Bool = false
+    /// 주 1회 실력 재측정 테스트 화면 표시
+    @State private var showPlacementRetest: Bool = false
+    /// 친구 탭 수동 새로고침 트리거
+    @State private var friendRefreshTrigger: UUID = UUID()
 
     // ViewModel에서 읽는 편의 프로퍼티
     private var profile: UserProfile? { viewModel?.profile }
@@ -99,7 +103,12 @@ struct MyPageView: View {
                                 nickname: profile?.nickname ?? "",
                                 encouragement: Self.encouragements[dailyEncouragementIndex]
                             )
-                            ProfileCardView(profile: profile, streak: streak, totalXP: totalXP)
+                            ProfileCardView(
+                                profile: profile,
+                                streak: streak,
+                                totalXP: totalXP,
+                                onRetestTap: { showPlacementRetest = true }
+                            )
                             GoalSectionView(profile: profile) {
                                 if let p = profile {
                                     selectedTargetScore = p.targetScore
@@ -114,7 +123,7 @@ struct MyPageView: View {
                         .padding(.horizontal, 16)
                     } else {
                         // ── 친구 탭 콘텐츠 ────────────────────────────
-                        FriendTabView(showNicknameSetup: $showNicknameSetup)
+                        FriendTabView(showNicknameSetup: $showNicknameSetup, refreshTrigger: friendRefreshTrigger)
                             .environment(authManager)
                             .onAppear {
                                 checkNicknameSetup()
@@ -131,6 +140,7 @@ struct MyPageView: View {
                 if let myID = authManager.userID, !myID.hasPrefix("guest_"), !myID.hasPrefix("dev_user_") {
                     await FriendSyncService.shared.syncFriendRelationships(userID: myID, context: modelContext)
                 }
+                friendRefreshTrigger = UUID()
             }
             .onAppear {
                 DispatchQueue.main.async { loadData() }
@@ -152,6 +162,14 @@ struct MyPageView: View {
                 }
                 .environment(authManager)
                 .presentationDetents([.medium, .large])
+            }
+            .fullScreenCover(isPresented: $showPlacementRetest, onDismiss: {
+                loadData()
+            }) {
+                PlacementRetestView {
+                    loadData()
+                }
+                .environment(authManager)
             }
         }
     }

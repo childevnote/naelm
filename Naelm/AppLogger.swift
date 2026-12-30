@@ -2,8 +2,8 @@
 //  AppLogger.swift
 //  Naelm
 //
-//  디버그 전용 로깅 유틸리티.
-//  Release 빌드에서는 로그가 출력되지 않아 보안 위험을 방지한다.
+//  앱 통합 로깅 유틸리티 (os.Logger).
+//  Release 빌드에서도 warning/error 등은 기록되므로 민감 정보는 default(private) 또는 privacy: .private를 사용한다.
 //
 import Foundation
 import os

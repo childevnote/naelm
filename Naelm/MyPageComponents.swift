@@ -23,6 +23,7 @@ struct ProfileCardView: View {
     let profile: UserProfile?
     let streak: Int
     let totalXP: Int
+    var onRetestTap: () -> Void = {}
 
     @State private var glowOpacity: Double = 1.0
 
@@ -81,6 +82,27 @@ struct ProfileCardView: View {
                                 endPoint: .trailing
                             )
                         )
+
+                    let canRetest = PlacementTestService.canTakeRetest(lastTestAt: p.lastPlacementTestAt)
+                    let daysLeft = PlacementTestService.daysUntilNextRetest(lastTestAt: p.lastPlacementTestAt)
+                    Button {
+                        onRetestTap()
+                    } label: {
+                        Label(
+                            canRetest ? "실력 재측정 테스트" : "\(daysLeft)일 후 재측정 가능",
+                            systemImage: canRetest ? "arrow.clockwise.circle.fill" : "clock.fill"
+                        )
+                        .font(.pretendardSemiBold(12))
+                        .foregroundStyle(canRetest ? AppColor.primary : .secondary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(
+                            Capsule()
+                                .fill(canRetest ? AppColor.primary.opacity(0.12) : Color(.tertiarySystemFill))
+                        )
+                    }
+                    .disabled(!canRetest)
+                    .padding(.top, 2)
                 }
 
                 LevelGaugeRowView(totalXP: totalXP)

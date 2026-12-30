@@ -92,10 +92,13 @@ struct SettingsView: View {
                                     NotificationService.shared.cancelDailyReminder()
                                 } else {
                                     Task {
+                                        let today = authManager.userID.flatMap { GamificationService.todayActivity(userID: $0, context: modelContext) }
+                                        let vocabDone = (today?.wordsStudied ?? 0) >= (profile?.dailyVocabGoal ?? 20)
+                                        let grammarDone = (today?.grammarStudied ?? 0) >= (profile?.dailyGrammarGoal ?? 10)
                                         await NotificationService.shared.requestPermissionIfNeeded()
                                         await NotificationService.shared.scheduleDailyReminderIfNeeded(
-                                            vocabCompleted: false,
-                                            grammarCompleted: false
+                                            vocabCompleted: vocabDone,
+                                            grammarCompleted: grammarDone
                                         )
                                     }
                                 }
@@ -373,7 +376,10 @@ struct SettingsView: View {
                 Text("마지막 확인입니다. 탈퇴 후에는 데이터를 복구할 수 없습니다.")
             }
             .alert("Apple ID 연결 해제 안내", isPresented: $showRevokeFailureAlert) {
-                Button("확인") { dismiss() }
+                Button("확인") {
+                    authManager.signOut()
+                    dismiss()
+                }
             } message: {
                 Text("로컬 및 iCloud 데이터는 삭제되었지만 Apple 서버 토큰 철회에 실패했어요. iOS 설정 → Apple ID → Apple로 로그인에서 Naelm 연결을 직접 해제해 주세요.")
             }
@@ -405,13 +411,46 @@ struct SettingsView: View {
     }
 
     private func performWithdraw() {
+        guard let currentUserID = authManager.userID else { return }
         isWithdrawing = true
         let vm = MyPageViewModel(modelContext: modelContext, authManager: authManager)
         Task {
-            let revokeSucceeded = await vm.deleteAccount()
+            var identityToken: String? = nil
+            var authCode: String? = nil
+
+            if !currentUserID.hasPrefix("guest_") && !currentUserID.hasPrefix("dev_user_") {
+                do {
+                    let reauth = try await authManager.reauthenticateWithApple()
+                    guard reauth.userID == currentUserID else {
+                        await MainActor.run {
+                            isWithdrawing = false
+                            signInError = "현재 로그인된 Apple 계정과 일치하지 않아 탈퇴를 취소했어요."
+                        }
+                        return
+                    }
+                    identityToken = reauth.identityToken
+                    authCode = reauth.authorizationCode
+                } catch let error as ASAuthorizationError where error.code == .canceled {
+                    await MainActor.run { isWithdrawing = false }
+                    return
+                } catch {
+                    await MainActor.run {
+                        isWithdrawing = false
+                        signInError = "Apple 계정 재인증에 실패했어요. 다시 시도해주세요."
+                    }
+                    return
+                }
+            }
+
+            let revokeSucceeded = await vm.deleteAccount(
+                identityToken: identityToken,
+                authorizationCode: authCode,
+                signOutImmediately: false
+            )
             await MainActor.run {
                 isWithdrawing = false
                 if revokeSucceeded {
+                    authManager.signOut()
                     dismiss()
                 } else {
                     showRevokeFailureAlert = true
@@ -509,6 +548,11 @@ struct SettingsView: View {
                 await MainActor.run {
                     lastICloudBackupDate = restoredAt
                     loadProfile()
+                    if profile?.hasCompletedOnboarding != true {
+                        authManager.needsOnboarding = true
+                    } else {
+                        FriendSyncService.shared.syncPublicProfileIfNeeded(userID: uid, context: modelContext)
+                    }
                     backupMessage = "iCloud 저장본을 불러왔어요."
                     isRestoringFromICloud = false
                 }
@@ -544,8 +588,7 @@ private struct NicknameChangeView: View {
     }
 
     private var isValid: Bool {
-        let t = nickname.trimmingCharacters(in: .whitespacesAndNewlines)
-        return t.count >= 2 && t.count <= 10 && !t.contains(where: \.isWhitespace)
+        FriendService.isValidNickname(nickname)
     }
 
     private var isSameAsCurrent: Bool {
@@ -553,7 +596,7 @@ private struct NicknameChangeView: View {
     }
 
     private var canSave: Bool {
-        isValid && (checkState == .available || checkState == .error) && !isSameAsCurrent
+        isValid && checkState == .available && !isSameAsCurrent
     }
 
     var body: some View {
@@ -659,7 +702,7 @@ private struct NicknameChangeView: View {
         case .error:
             HStack(spacing: 4) {
                 Image(systemName: "wifi.exclamationmark").foregroundStyle(AppPalette.warning)
-                Text("중복 확인 불가 (저장은 가능해요)").font(.caption).foregroundStyle(AppPalette.warning)
+                Text("중복 확인에 실패했어요. 네트워크 확인 후 다시 시도해주세요").font(.caption).foregroundStyle(AppPalette.warning)
             }
         }
     }

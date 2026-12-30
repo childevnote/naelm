@@ -56,8 +56,8 @@ final class MyPageViewModel {
             p.vocabTimerSeconds = 15
             p.grammarTimerSeconds = 15
             
-            // 기존 사용자의 estimatedScore가 0인 경우 estimatedLevel 기반 점수로 보정
-            if p.estimatedScore == 0 {
+            // 기존 사용자의 estimatedScore가 0인 경우 (estimatedLevel > 0일 때만) 기본 점수로 보정
+            if p.estimatedScore == 0 && p.estimatedLevel > 0 {
                 p.estimatedScore = GamificationService.defaultScore(forLevel: p.estimatedLevel)
                 try? modelContext.save()
             }
@@ -110,37 +110,47 @@ final class MyPageViewModel {
     /// 계정을 삭제합니다. (async — 호출 측에서 Task로 감쌀 것)
     /// 반환값: Apple 토큰 철회 성공 여부 (게스트/개발 계정은 true)
     @discardableResult
-    func deleteAccount() async -> Bool {
+    func deleteAccount(
+        identityToken: String? = nil,
+        authorizationCode: String? = nil,
+        signOutImmediately: Bool = true
+    ) async -> Bool {
         guard let userID = authManager.userID else { return true }
         var revokeSucceeded = true
 
-        // Apple Sign In 토큰 취소 (App Store Guideline 5.1.1 iv 필수)
+        // Apple Sign In 토큰 취소 (App Store Guideline 5.1.1 v 필수)
         if !userID.hasPrefix("guest_") && !userID.hasPrefix("dev_user_") {
-            let authCode = KeychainHelper.read(key: KeychainHelper.authCodeKey)
-            if let authCode {
-                AppLogger.auth.info("Requesting Apple token revocation (authCode length: \(authCode.count))")
+            if let identityToken, !identityToken.isEmpty {
+                revokeSucceeded = await AppleTokenServerClient.revoke(
+                    userID: userID,
+                    identityToken: identityToken,
+                    authorizationCode: authorizationCode
+                )
             } else {
-                AppLogger.auth.warning("No authorizationCode found — attempting server revocation with stored refresh token")
+                AppLogger.auth.warning("No identityToken provided for Apple token revocation")
+                revokeSucceeded = false
             }
-            revokeSucceeded = await AppleTokenServerClient.revoke(userID: userID, authorizationCode: authCode)
             await FriendService.shared.deletePublicData(for: userID)
             try? await ICloudProgressBackupService.shared.deleteBackup(userID: userID)
         }
 
         NotificationService.shared.cancelDailyReminder()
+        WidgetDataProvider.shared.clear()
         UserDefaults.standard.removeObject(forKey: "naelm.guest_id")
-        performLocalDeletion(userID: userID)
+        performLocalDeletion(userID: userID, shouldSignOut: signOutImmediately || revokeSucceeded)
         return revokeSucceeded
     }
 
     // MARK: - Private Helpers
 
-    private func performLocalDeletion(userID: String) {
+    private func performLocalDeletion(userID: String, shouldSignOut: Bool) {
         deleteUserData(userID: userID, includeFriendships: true)
         try? modelContext.save()
         KeychainHelper.delete(key: KeychainHelper.userIDKey)
         KeychainHelper.delete(key: KeychainHelper.authCodeKey)
-        authManager.signOut()
+        if shouldSignOut {
+            authManager.signOut()
+        }
     }
 
     /// userID에 해당하는 모든 사용자 데이터를 삭제합니다 (DRY 원칙).

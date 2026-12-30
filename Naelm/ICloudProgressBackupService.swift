@@ -7,6 +7,7 @@ enum ICloudProgressBackupError: LocalizedError {
     case backupNotFound
     case invalidPayload
     case notSignedIn
+    case emptyLocalState
     case cloudError(CKError)
 
     var errorDescription: String? {
@@ -17,6 +18,8 @@ enum ICloudProgressBackupError: LocalizedError {
             return "백업 데이터 형식이 올바르지 않아요."
         case .notSignedIn:
             return "iCloud에 로그인되어 있지 않아요. 설정 앱에서 Apple ID를 확인해 주세요."
+        case .emptyLocalState:
+            return "온보딩 완료 전에는 백업을 덮어쓰지 않아요."
         case .cloudError(let e):
             return "iCloud 오류: \(e.localizedDescription)"
         }
@@ -67,6 +70,9 @@ final class ICloudProgressBackupService {
         }
 
         let snapshot = try makeSnapshot(userID: userID, context: context)
+        guard let profileSnapshot = snapshot.profile, profileSnapshot.hasCompletedOnboarding else {
+            throw ICloudProgressBackupError.emptyLocalState
+        }
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .millisecondsSince1970
         let payloadData = try encoder.encode(snapshot)
@@ -78,7 +84,7 @@ final class ICloudProgressBackupService {
         } catch let ckError as CKError where ckError.code == .unknownItem {
             record = CKRecord(recordType: recordType, recordID: recordID)
         } catch let ckError as CKError {
-            AppLogger.data.error("[iCloud Backup] fetch record 실패: \(ckError.code.rawValue, privacy: .public) \(ckError.localizedDescription, privacy: .public)")
+            AppLogger.data.error("[iCloud Backup] fetch record 실패: \(ckError.code.rawValue, privacy: .public) \(ckError.localizedDescription)")
             throw ICloudProgressBackupError.cloudError(ckError)
         }
 
@@ -89,7 +95,7 @@ final class ICloudProgressBackupService {
         do {
             savedRecord = try await privateDB.save(record)
         } catch let ckError as CKError {
-            AppLogger.data.error("[iCloud Backup] save 실패: \(ckError.code.rawValue, privacy: .public) \(ckError.localizedDescription, privacy: .public)")
+            AppLogger.data.error("[iCloud Backup] save 실패: \(ckError.code.rawValue, privacy: .public) \(ckError.localizedDescription)")
             throw ICloudProgressBackupError.cloudError(ckError)
         }
         return (savedRecord[Field.updatedAt] as? Date) ?? savedRecord.modificationDate ?? now
@@ -109,7 +115,7 @@ final class ICloudProgressBackupService {
         } catch let ckError as CKError where ckError.code == .unknownItem {
             throw ICloudProgressBackupError.backupNotFound
         } catch let ckError as CKError {
-            AppLogger.data.error("[iCloud Backup] restore fetch 실패: \(ckError.code.rawValue, privacy: .public) \(ckError.localizedDescription, privacy: .public)")
+            AppLogger.data.error("[iCloud Backup] restore fetch 실패: \(ckError.code.rawValue, privacy: .public) \(ckError.localizedDescription)")
             throw ICloudProgressBackupError.cloudError(ckError)
         }
 
@@ -154,18 +160,20 @@ final class ICloudProgressBackupService {
 
         if let profilePayload = snapshot.profile {
             let profile = UserProfile(userID: userID)
-            profile.targetScore = profilePayload.targetScore
-            profile.estimatedLevel = profilePayload.estimatedLevel
-            profile.estimatedScore = profilePayload.estimatedScore ?? GamificationService.defaultScore(forLevel: profilePayload.estimatedLevel)
+            profile.targetScore = max(600, min(990, profilePayload.targetScore))
+            profile.estimatedLevel = max(0, min(5, profilePayload.estimatedLevel))
+            let rawScore = profilePayload.estimatedScore ?? GamificationService.defaultScore(forLevel: profile.estimatedLevel)
+            profile.estimatedScore = max(0, min(990, rawScore))
             profile.hasCompletedOnboarding = profilePayload.hasCompletedOnboarding
             profile.hasCompletedPlacementTest = profilePayload.hasCompletedPlacementTest
-            profile.dailyVocabGoal = profilePayload.dailyVocabGoal
-            profile.dailyGrammarGoal = profilePayload.dailyGrammarGoal
+            profile.lastPlacementTestAt = profilePayload.lastPlacementTestAt
+            profile.dailyVocabGoal = max(5, min(100, profilePayload.dailyVocabGoal))
+            profile.dailyGrammarGoal = max(5, min(60, profilePayload.dailyGrammarGoal))
             profile.timerEnabled = profilePayload.timerEnabled
-            profile.vocabTimerSeconds = profilePayload.vocabTimerSeconds
-            profile.grammarTimerSeconds = profilePayload.grammarTimerSeconds
-            profile.nickname = profilePayload.nickname
-            profile.hasExplicitlySetNickname = profilePayload.hasExplicitlySetNickname ?? !profilePayload.nickname.isEmpty
+            profile.vocabTimerSeconds = max(5, min(60, profilePayload.vocabTimerSeconds))
+            profile.grammarTimerSeconds = max(5, min(60, profilePayload.grammarTimerSeconds))
+            profile.nickname = String(profilePayload.nickname.prefix(10))
+            profile.hasExplicitlySetNickname = profilePayload.hasExplicitlySetNickname ?? !profile.nickname.isEmpty
             profile.nicknameChangedAt = profilePayload.nicknameChangedAt
             profile.isPublicProfileRegistered = profilePayload.isPublicProfileRegistered
             context.insert(profile)
@@ -202,31 +210,37 @@ final class ICloudProgressBackupService {
 
         snapshot.activities.forEach { payload in
             let activity = UserActivity(userID: userID, activityDate: payload.activityDate)
-            activity.wordsStudied = payload.wordsStudied
-            activity.grammarStudied = payload.grammarStudied
-            activity.studyDurationSeconds = payload.studyDurationSeconds
-            activity.quizAccuracy = payload.quizAccuracy
-            activity.quizTotal = payload.quizTotal
-            activity.quizCorrect = payload.quizCorrect
+            activity.wordsStudied = max(0, payload.wordsStudied)
+            activity.grammarStudied = max(0, payload.grammarStudied)
+            activity.studyDurationSeconds = max(0, payload.studyDurationSeconds)
+            activity.quizAccuracy = max(0.0, min(1.0, payload.quizAccuracy))
+            activity.quizTotal = max(0, payload.quizTotal)
+            activity.quizCorrect = max(0, payload.quizCorrect)
             activity.dailyGoalMet = payload.dailyGoalMet
-            activity.xpEarned = payload.xpEarned
+            activity.xpEarned = max(0, payload.xpEarned)
             activity.createdAt = payload.createdAt
             context.insert(activity)
         }
 
         snapshot.monthlyScores.forEach { payload in
-            let score = MonthlyScore(userID: userID, month: payload.month, score: payload.score, achievementRate: payload.achievementRate)
+            let score = MonthlyScore(userID: userID, month: payload.month, score: max(0, payload.score), achievementRate: max(0.0, min(1.0, payload.achievementRate)))
             score.createdAt = payload.createdAt
             context.insert(score)
         }
 
         snapshot.bookmarks.forEach { payload in
-            let bookmark = BookmarkedWord(userID: userID, wordID: payload.wordID, vocabulary: vocabMap[payload.wordID])
+            guard let vocab = vocabMap[payload.wordID] else { return }
+            let bookmark = BookmarkedWord(userID: userID, wordID: payload.wordID, vocabulary: vocab)
             bookmark.createdAt = payload.createdAt
             context.insert(bookmark)
         }
 
-        try context.save()
+        do {
+            try context.save()
+        } catch {
+            context.rollback()
+            throw error
+        }
     }
 
     private func clearUserData(userID: String, context: ModelContext) {
@@ -279,6 +293,7 @@ struct ProfilePayload: Codable {
     let estimatedScore: Int?
     let hasCompletedOnboarding: Bool
     let hasCompletedPlacementTest: Bool
+    let lastPlacementTestAt: Date?
     let dailyVocabGoal: Int
     let dailyGrammarGoal: Int
     let timerEnabled: Bool
@@ -295,6 +310,7 @@ struct ProfilePayload: Codable {
         estimatedScore = profile.estimatedScore
         hasCompletedOnboarding = profile.hasCompletedOnboarding
         hasCompletedPlacementTest = profile.hasCompletedPlacementTest
+        lastPlacementTestAt = profile.lastPlacementTestAt
         dailyVocabGoal = profile.dailyVocabGoal
         dailyGrammarGoal = profile.dailyGrammarGoal
         timerEnabled = profile.timerEnabled

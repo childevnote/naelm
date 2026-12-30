@@ -32,11 +32,17 @@ final class GuestDataMigrationService {
 
         if let newProfile = try? context.fetch(newDescriptor).first {
             if newProfile.nickname.isEmpty { newProfile.nickname = oldProfile.nickname }
-            newProfile.targetScore = oldProfile.targetScore
-            newProfile.estimatedLevel = oldProfile.estimatedLevel
+            newProfile.targetScore = max(newProfile.targetScore, oldProfile.targetScore)
             newProfile.estimatedScore = max(newProfile.estimatedScore, oldProfile.estimatedScore)
+            newProfile.estimatedLevel = GamificationService.estimatedLevel(fromScore: newProfile.estimatedScore)
             newProfile.hasCompletedOnboarding = newProfile.hasCompletedOnboarding || oldProfile.hasCompletedOnboarding
             newProfile.hasCompletedPlacementTest = newProfile.hasCompletedPlacementTest || oldProfile.hasCompletedPlacementTest
+            if let oldTest = oldProfile.lastPlacementTestAt,
+               let newTest = newProfile.lastPlacementTestAt {
+                newProfile.lastPlacementTestAt = max(oldTest, newTest)
+            } else {
+                newProfile.lastPlacementTestAt = newProfile.lastPlacementTestAt ?? oldProfile.lastPlacementTestAt
+            }
             newProfile.dailyVocabGoal = oldProfile.dailyVocabGoal
             newProfile.dailyGrammarGoal = oldProfile.dailyGrammarGoal
             newProfile.timerEnabled = oldProfile.timerEnabled
@@ -121,7 +127,7 @@ final class GuestDataMigrationService {
             var newByMonth = Dictionary(newItems.map { ($0.month, $0) }, uniquingKeysWith: { first, _ in first })
             for item in oldItems {
                 if let existing = newByMonth[item.month] {
-                    existing.score = max(existing.score, item.score)
+                    existing.score += item.score
                     existing.achievementRate = max(existing.achievementRate, item.achievementRate)
                     context.delete(item)
                 } else {

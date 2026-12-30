@@ -126,6 +126,9 @@ final class UserProfile {
     /// 수준 파악 테스트 완료 여부
     var hasCompletedPlacementTest: Bool = false
 
+    /// 마지막 실력 측정/재측정 테스트 완료 시각 (주 1회 재측정 제한용)
+    var lastPlacementTestAt: Date? = nil
+
     /// 단어 일일 목표 개수 (AI 추천 또는 수동 설정)
     var dailyVocabGoal: Int = 20
 

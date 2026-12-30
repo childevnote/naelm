@@ -44,6 +44,15 @@ final class WidgetDataProvider {
         WidgetCenter.shared.reloadAllTimelines()
     }
 
+    /// 로그아웃/탈퇴 시 이전 사용자의 위젯 데이터를 초기화합니다.
+    func clear() {
+        defaults?.removeObject(forKey: WidgetDataKey.streak)
+        defaults?.removeObject(forKey: WidgetDataKey.vocabCompleted)
+        defaults?.removeObject(forKey: WidgetDataKey.grammarCompleted)
+        defaults?.removeObject(forKey: WidgetDataKey.lastUpdated)
+        WidgetCenter.shared.reloadAllTimelines()
+    }
+
     // MARK: - 위젯 측 데이터 읽기 (Widget Extension에서도 호출 가능)
 
     var streak: Int {

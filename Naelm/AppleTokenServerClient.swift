@@ -14,18 +14,22 @@ enum AppleTokenServerClient {
     private static let requestTimeout: TimeInterval = 15
 
     @discardableResult
-    static func storeAuthorizationCode(_ authorizationCode: String, userID: String) async -> Bool {
+    static func storeAuthorizationCode(_ authorizationCode: String, identityToken: String, userID: String) async -> Bool {
         let payload = [
             "userID": userID,
-            "authorizationCode": authorizationCode
+            "authorizationCode": authorizationCode,
+            "identityToken": identityToken
         ]
         return await send(path: "/apple/store-token", payload: payload)
     }
 
     /// Apple 토큰 철회 요청을 서버로 전송하고 성공 여부를 반환합니다.
     @discardableResult
-    static func revoke(userID: String, authorizationCode: String?) async -> Bool {
-        var payload: [String: String] = ["userID": userID]
+    static func revoke(userID: String, identityToken: String, authorizationCode: String?) async -> Bool {
+        var payload: [String: String] = [
+            "userID": userID,
+            "identityToken": identityToken
+        ]
         if let authorizationCode {
             payload["authorizationCode"] = authorizationCode
         }

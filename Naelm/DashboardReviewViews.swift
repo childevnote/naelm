@@ -251,7 +251,7 @@ struct VocabReviewContent: View {
         .alert("복습을 종료할까요?", isPresented: $showLeaveAlert) {
             Button("계속 진행하기", role: .cancel) {}
             Button("종료하기", role: .destructive) {
-                sessionManager.endSession(context: modelContext, isVocabularyOnly: true)
+                sessionManager.endSession(context: modelContext, isVocabularyOnly: true, countTowardsDailyGoal: false)
                 clearReviewFlagForKnownWords()
                 dismiss()
             }
@@ -275,7 +275,7 @@ struct VocabReviewContent: View {
 
     private func handleRoundComplete() {
         if currentRoundStudyWords.isEmpty {
-            sessionManager.endSession(context: modelContext, isVocabularyOnly: true)
+            sessionManager.endSession(context: modelContext, isVocabularyOnly: true, countTowardsDailyGoal: false)
             clearReviewFlagForKnownWords()
             awardVocabReviewBonusXP()
             isComplete = true
@@ -635,29 +635,40 @@ struct GrammarReviewContent: View {
 
     private func markGrammarReviewCorrect(grammar: Grammar) {
         guard let userID = authManager.userID else { return }
+        SpacedRepetitionService.recordGrammarReview(
+            grammar: grammar,
+            quality: 4,
+            userID: userID,
+            context: modelContext
+        )
         let grammarID = grammar.grammarID
         let predicate = #Predicate<LearningProgress> {
-            $0.userID == userID && $0.grammar?.grammarID == grammarID
+            $0.userID == userID && $0.itemType == "grammar" && $0.grammar?.grammarID == grammarID
         }
         if let progress = try? modelContext.fetch(FetchDescriptor<LearningProgress>(predicate: predicate)).first {
             progress.markedForReview = false
-            progress.correctCount += 1
-            try? modelContext.save()
         }
+        try? modelContext.save()
     }
 
     private func incrementAttempt(grammar: Grammar) {
         guard let userID = authManager.userID else { return }
+        SpacedRepetitionService.recordGrammarReview(
+            grammar: grammar,
+            quality: 1,
+            userID: userID,
+            context: modelContext
+        )
         let grammarID = grammar.grammarID
         let predicate = #Predicate<LearningProgress> {
-            $0.userID == userID && $0.grammar?.grammarID == grammarID
+            $0.userID == userID && $0.itemType == "grammar" && $0.grammar?.grammarID == grammarID
         }
         if let progress = try? modelContext.fetch(FetchDescriptor<LearningProgress>(predicate: predicate)).first {
-            progress.incorrectCount += 1
+            progress.markedForReview = true
             if currentIndex < wrongGrammars.count {
                 wrongGrammars[currentIndex].attempts = progress.incorrectCount
             }
-            try? modelContext.save()
         }
+        try? modelContext.save()
     }
 }

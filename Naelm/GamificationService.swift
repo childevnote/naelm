@@ -370,6 +370,7 @@ final class GamificationService {
     }
 
     /// `calculateScoreDelta`의 결과를 현재 estimatedScore에 반영합니다.
+    /// 목표 점수를 낮추거나 배치 점수가 목표 점수보다 높은 상태에서 긍정적 델타로 점수가 하락하는 역전 현상을 방지합니다.
     static func applyScoreDelta(
         currentScore: Int,
         delta: Int,
@@ -377,7 +378,8 @@ final class GamificationService {
     ) -> Int {
         let raw = currentScore + delta
         let aligned = (raw / 5) * 5
-        return max(0, min(aligned, targetScore))
+        let upperBound = min(990, max(targetScore, currentScore))
+        return max(0, min(aligned, upperBound))
     }
 
     /// 누적 추정 점수 → estimatedLevel (0~5) 변환

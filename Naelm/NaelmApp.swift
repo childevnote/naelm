@@ -77,6 +77,9 @@ struct NaelmApp: App {
         }
         .modelContainer(sharedModelContainer)
         .onChange(of: scenePhase) { _, newPhase in
+            if newPhase == .active {
+                Task { try? await UNUserNotificationCenter.current().setBadgeCount(0) }
+            }
             if newPhase == .background {
                 guard let uid = authManager.userID,
                       !uid.hasPrefix("guest_"),
@@ -84,6 +87,12 @@ struct NaelmApp: App {
                     return
                 }
                 let container = sharedModelContainer
+                // 온보딩 미완료/빈 로컬 상태가 기존 iCloud 백업을 덮어쓰지 않도록 사전 차단
+                let profilePred = #Predicate<UserProfile> { $0.userID == uid }
+                guard let profile = try? container.mainContext.fetch(FetchDescriptor<UserProfile>(predicate: profilePred)).first,
+                      profile.hasCompletedOnboarding else {
+                    return
+                }
                 var bgTaskID: UIBackgroundTaskIdentifier = .invalid
                 bgTaskID = UIApplication.shared.beginBackgroundTask(withName: "NaelmAutoBackup") {
                     UIApplication.shared.endBackgroundTask(bgTaskID)
@@ -165,22 +174,39 @@ final class AuthenticationManager {
             }
         }
 
-        // Keychain에 userIdentifier 저장
+        // Keychain에 userIdentifier 저장 (레거시 authorizationCode는 더 이상 영구 저장하지 않음)
         KeychainHelper.save(key: KeychainHelper.userIDKey, value: credential.user)
+        KeychainHelper.delete(key: KeychainHelper.authCodeKey)
 
-        // authorizationCode를 저장 — 향후 계정 삭제 시 Apple 토큰 취소(revoke)에 사용
-        // 이 코드는 최초 Sign In 시에만 발급됩니다
         if let authCodeData = credential.authorizationCode,
-           let authCode = String(data: authCodeData, encoding: .utf8) {
-            KeychainHelper.save(key: KeychainHelper.authCodeKey, value: authCode)
-            AppLogger.auth.info("Authorization code saved for future token revocation")
-
+           let authCode = String(data: authCodeData, encoding: .utf8),
+           let identityTokenData = credential.identityToken,
+           let identityToken = String(data: identityTokenData, encoding: .utf8) {
+            let userID = credential.user
             Task {
-                await AppleTokenServerClient.storeAuthorizationCode(authCode, userID: credential.user)
+                await AppleTokenServerClient.storeAuthorizationCode(
+                    authCode,
+                    identityToken: identityToken,
+                    userID: userID
+                )
             }
         }
 
         AppLogger.auth.info("Signed in successfully")
+    }
+
+    /// 계정 삭제(탈퇴) 전 신선한 Apple 재인증을 수행합니다.
+    private var reauthCoordinator: AppleReauthCoordinator?
+
+    func reauthenticateWithApple() async throws -> (userID: String, identityToken: String, authorizationCode: String?) {
+        try await withCheckedThrowingContinuation { continuation in
+            let coordinator = AppleReauthCoordinator { result in
+                self.reauthCoordinator = nil
+                continuation.resume(with: result)
+            }
+            self.reauthCoordinator = coordinator
+            coordinator.start()
+        }
     }
 
     /// Sign in 실패 시 호출
@@ -190,11 +216,17 @@ final class AuthenticationManager {
 
     /// 로그아웃
     func signOut() {
+        let wasGuest = self.userID?.hasPrefix("guest_") == true
         self.userID = nil
 
         // Keychain에서 userIdentifier 및 authorizationCode 삭제
         KeychainHelper.delete(key: KeychainHelper.userIDKey)
         KeychainHelper.delete(key: KeychainHelper.authCodeKey)
+        WidgetDataProvider.shared.clear()
+        NotificationService.shared.cancelDailyReminder()
+        if wasGuest {
+            UserDefaults.standard.removeObject(forKey: Self.guestIDDefaultsKey)
+        }
         AppLogger.auth.info("Signed out")
     }
 
@@ -264,6 +296,7 @@ final class AuthenticationManager {
 
                 case .revoked, .notFound:
                     guard error == nil else {
+                        self.userID = savedUserID
                         AppLogger.auth.warning("Credential state check error; keeping saved session: \(error!.localizedDescription)")
                         return
                     }
@@ -649,7 +682,7 @@ struct MainDashboardView: View {
             selectedTab = 0
             pendingLaunchAction = action
         }
-        .task {
+        .task(id: authManager.userID) {
             // 온보딩 완료 후 메인 진입 시점에 알림 권한 요청
             await NotificationService.shared.requestPermissionIfNeeded()
 
@@ -755,5 +788,50 @@ struct GuestNameInputView: View {
             .padding(.bottom, 32)
         }
         .padding(.horizontal, 24)
+    }
+}
+
+// MARK: - Apple Re-authentication Coordinator (회원 탈퇴용)
+
+@MainActor
+private final class AppleReauthCoordinator: NSObject, ASAuthorizationControllerDelegate, ASAuthorizationControllerPresentationContextProviding {
+    private let completion: (Result<(userID: String, identityToken: String, authorizationCode: String?), Error>) -> Void
+    private var hasCompleted = false
+
+    init(completion: @escaping (Result<(userID: String, identityToken: String, authorizationCode: String?), Error>) -> Void) {
+        self.completion = completion
+    }
+
+    func start() {
+        let request = ASAuthorizationAppleIDProvider().createRequest()
+        request.requestedScopes = []
+        let controller = ASAuthorizationController(authorizationRequests: [request])
+        controller.delegate = self
+        controller.presentationContextProvider = self
+        controller.performRequests()
+    }
+
+    func presentationAnchor(for controller: ASAuthorizationController) -> ASPresentationAnchor {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        return scenes.first?.windows.first(where: \.isKeyWindow) ?? scenes.first?.windows.first ?? UIWindow()
+    }
+
+    func authorizationController(controller: ASAuthorizationController, didCompleteWithAuthorization authorization: ASAuthorization) {
+        guard !hasCompleted else { return }
+        hasCompleted = true
+        guard let credential = authorization.credential as? ASAuthorizationAppleIDCredential,
+              let tokenData = credential.identityToken,
+              let identityToken = String(data: tokenData, encoding: .utf8) else {
+            completion(.failure(NSError(domain: "AppleReauth", code: -1, userInfo: [NSLocalizedDescriptionKey: "Missing identity token"])))
+            return
+        }
+        let authCode = credential.authorizationCode.flatMap { String(data: $0, encoding: .utf8) }
+        completion(.success((userID: credential.user, identityToken: identityToken, authorizationCode: authCode)))
+    }
+
+    func authorizationController(controller: ASAuthorizationController, didCompleteWithError error: Error) {
+        guard !hasCompleted else { return }
+        hasCompleted = true
+        completion(.failure(error))
     }
 }

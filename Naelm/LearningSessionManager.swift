@@ -118,9 +118,17 @@ final class LearningSessionManager {
     }
 
     /// 세션을 종료하고 모든 학습 결과를 DB에 일괄 반영합니다.
+    /// - Parameters:
+    ///   - isVocabularyOnly: true면 추정 점수 갱신을 건너뜀 (복습 등)
+    ///   - countTowardsDailyGoal: false면 UserActivity의 wordsStudied/grammarStudied를 증가시키지 않음 (복습 세션용)
     /// - Returns: 이번 세션으로 변동된 추정 점수 (5의 배수, 음수 가능)
     @discardableResult
-    func endSession(context: ModelContext, isVocabularyOnly: Bool = false) -> Int {
+    func endSession(
+        context: ModelContext,
+        isVocabularyOnly: Bool = false,
+        countTowardsDailyGoal: Bool = true,
+        syncPublicProfile: Bool = true
+    ) -> Int {
         guard isSessionActive else { return 0 }
         isSessionActive = false
 
@@ -182,7 +190,7 @@ final class LearningSessionManager {
         }
 
         // UserActivity에 오늘 학습 기록 저장
-        saveUserActivity(context: context)
+        saveUserActivity(context: context, countTowardsDailyGoal: countTowardsDailyGoal)
 
         // ── 추정 점수 업데이트 ───────────────────────────────
         let scoreDelta: Int
@@ -191,6 +199,9 @@ final class LearningSessionManager {
         } else {
             let streakDays = GamificationService.currentStreak(userID: userID, context: context)
             scoreDelta = updateEstimatedScore(context: context, streakDays: streakDays)
+            if syncPublicProfile && scoreDelta != 0 && !userID.hasPrefix("guest_") && !userID.hasPrefix("dev_user_") {
+                FriendSyncService.shared.syncPublicProfileIfNeeded(userID: userID, context: context)
+            }
         }
 
         // 대기 목록 초기화
@@ -286,7 +297,7 @@ final class LearningSessionManager {
     }
 
     /// 오늘의 UserActivity를 가져오거나 생성하여 세션 결과를 누적합니다.
-    private func saveUserActivity(context: ModelContext) {
+    private func saveUserActivity(context: ModelContext, countTowardsDailyGoal: Bool = true) {
         let today = Calendar.current.startOfDay(for: Date())
         guard let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: today) else { return }
 
@@ -312,9 +323,11 @@ final class LearningSessionManager {
             return
         }
 
-        // 세션 결과 누적 (하루에 여러 세션 가능)
-        activity.wordsStudied += stats.wordsStudied
-        activity.grammarStudied += stats.grammarStudied
+        // 세션 결과 누적 (하루에 여러 세션 가능; 복습 세션은 일일 목표량을 잠식하지 않음)
+        if countTowardsDailyGoal {
+            activity.wordsStudied += stats.wordsStudied
+            activity.grammarStudied += stats.grammarStudied
+        }
         activity.studyDurationSeconds += stats.durationSeconds
         activity.quizTotal += stats.correctCount + stats.incorrectCount
         activity.quizCorrect += stats.correctCount

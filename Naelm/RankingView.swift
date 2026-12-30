@@ -180,10 +180,17 @@ struct RankingView: View {
                 }
             }
             .onAppear {
-                Task { await refreshRanking() }
+                rankingTask?.cancel()
+                rankingTask = Task { await refreshRanking() }
+            }
+            .onDisappear {
+                rankingTask?.cancel()
             }
             .refreshable {
-                await refreshRanking()
+                rankingTask?.cancel()
+                let task = Task { await refreshRanking() }
+                rankingTask = task
+                await task.value
             }
         }
     }
@@ -353,6 +360,7 @@ struct RankingView: View {
 
         do {
             var fetchedGlobal = try await FriendService.shared.fetchGlobalRankingProfiles(limit: 100)
+            guard !Task.isCancelled else { return }
 
             if let idx = fetchedGlobal.firstIndex(where: { $0.publicID == myPublicID }) {
                 let old = fetchedGlobal[idx]
@@ -367,7 +375,6 @@ struct RankingView: View {
                     streak: old.streak,
                     weeklyXP: old.weeklyXP,
                     recordName: old.recordName,
-                    contactHashes: old.contactHashes,
                     monthlyXPMonth: RankingService.currentMonth
                 )
             } else if !isGuestUser {
@@ -384,7 +391,6 @@ struct RankingView: View {
                         streak: 0,
                         weeklyXP: 0,
                         recordName: "local_\(myPublicID)",
-                        contactHashes: [],
                         monthlyXPMonth: RankingService.currentMonth
                     )
                 )
@@ -395,25 +401,29 @@ struct RankingView: View {
                 return $0.nickname.localizedCaseInsensitiveCompare($1.nickname) == .orderedAscending
             }
 
-            globalRanking = fetchedGlobal
-            myRank = (fetchedGlobal.firstIndex { $0.publicID == myPublicID }.map { $0 + 1 }) ?? 0
-
+            let currentMonth = RankingService.currentMonth
             var builtFriendRanking = fetchedGlobal.filter { friendIDs.contains($0.publicID) || $0.publicID == myPublicID }
             let loadedFriendIDs = Set(builtFriendRanking.map(\.publicID))
             let missingFriendIDs = friendIDs.subtracting(loadedFriendIDs)
             if !missingFriendIDs.isEmpty,
                let extraInfos = try? await FriendService.shared.fetchPublicProfiles(userIDs: Array(missingFriendIDs)) {
-                builtFriendRanking += extraInfos
+                let normalizedExtras = extraInfos.map { Self.normalizeMonthlyXP($0, currentMonth: currentMonth) }
+                builtFriendRanking += normalizedExtras
                 builtFriendRanking.sort {
                     if $0.monthlyXP != $1.monthlyXP { return $0.monthlyXP > $1.monthlyXP }
                     return $0.nickname.localizedCaseInsensitiveCompare($1.nickname) == .orderedAscending
                 }
             }
+            guard !Task.isCancelled else { return }
+            globalRanking = fetchedGlobal
+            myRank = (fetchedGlobal.firstIndex { $0.publicID == myPublicID }.map { $0 + 1 }) ?? 0
             friendRanking = isGuestUser ? [] : builtFriendRanking
             myFriendRank = (friendRanking.firstIndex { $0.publicID == myPublicID }.map { $0 + 1 }) ?? 0
         } catch {
+            guard !Task.isCancelled else { return }
             AppLogger.friend.warning("Failed to load ranking from CloudKit: \(error.localizedDescription)")
             let nickname = fetchMyNickname(userID: userID)
+            let currentMonth = RankingService.currentMonth
             let fallbackMe = PublicUserInfo(
                 publicID: myPublicID,
                 nickname: nickname.isEmpty ? "나" : nickname,
@@ -425,10 +435,11 @@ struct RankingView: View {
                 streak: 0,
                 weeklyXP: 0,
                 recordName: "local_\(myPublicID)",
-                contactHashes: [],
-                monthlyXPMonth: RankingService.currentMonth
+                monthlyXPMonth: currentMonth
             )
             let fallbackFriends = isGuestUser ? [] : ((try? await FriendService.shared.fetchPublicProfiles(userIDs: Array(friendIDs))) ?? [])
+                .map { Self.normalizeMonthlyXP($0, currentMonth: currentMonth) }
+            guard !Task.isCancelled else { return }
             let merged = ([fallbackMe] + fallbackFriends)
             let unique = Dictionary(grouping: merged, by: { $0.publicID }).compactMap { $0.value.first }
             globalRanking = unique.sorted {
@@ -439,6 +450,25 @@ struct RankingView: View {
             friendRanking = isGuestUser ? [] : globalRanking.filter { friendIDs.contains($0.publicID) || $0.publicID == myPublicID }
             myFriendRank = (friendRanking.firstIndex { $0.publicID == myPublicID }.map { $0 + 1 }) ?? 0
         }
+    }
+
+    private static func normalizeMonthlyXP(_ info: PublicUserInfo, currentMonth: String) -> PublicUserInfo {
+        guard let recordedMonth = info.monthlyXPMonth, recordedMonth != currentMonth else {
+            return info
+        }
+        return PublicUserInfo(
+            publicID: info.publicID,
+            nickname: info.nickname,
+            friendCode: info.friendCode,
+            estimatedLevel: info.estimatedLevel,
+            targetScore: info.targetScore,
+            monthlyXP: 0,
+            totalXP: info.totalXP,
+            streak: info.streak,
+            weeklyXP: info.weeklyXP,
+            recordName: info.recordName,
+            monthlyXPMonth: currentMonth
+        )
     }
 
     // MARK: - Friendship 캐시 조회 헬퍼 (refreshRanking에서 미리 로드한 캐시 사용)

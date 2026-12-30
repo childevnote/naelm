@@ -21,6 +21,7 @@ enum SwipeDirection {
 struct SwipeableCardStack<Item: Identifiable, CardContent: View>: View {
 
     let items: [Item]
+    let onSwipeStart: (() -> Void)?
     let onSwiped: (Item, SwipeDirection) -> Void
     let onAllSwiped: () -> Void
     let cardContent: (Item) -> CardContent
@@ -39,6 +40,8 @@ struct SwipeableCardStack<Item: Identifiable, CardContent: View>: View {
     @State private var hapticFired: Bool = false
     /// items 교체 감지용 (복습 무한루프)
     @State private var lastItemsID: String = ""
+    /// 진행 중인 스와이프 애니메이션 Task (화면 이탈/덱 교체 시 취소)
+    @State private var swipeTask: Task<Void, Never>? = nil
 
     private let swipeThreshold: CGFloat = 90
     private let flyDistance: CGFloat = 600
@@ -46,6 +49,7 @@ struct SwipeableCardStack<Item: Identifiable, CardContent: View>: View {
     init(
         items: [Item],
         externalSwipeTrigger: Binding<UUID>? = nil,
+        onSwipeStart: (() -> Void)? = nil,
         onSwiped: @escaping (Item, SwipeDirection) -> Void,
         onAllSwiped: @escaping () -> Void,
         bookmarkContent: ((Item) -> AnyView)? = nil,
@@ -53,6 +57,7 @@ struct SwipeableCardStack<Item: Identifiable, CardContent: View>: View {
     ) {
         self.items = items
         self.externalSwipeTrigger = externalSwipeTrigger
+        self.onSwipeStart = onSwipeStart
         self.onSwiped = onSwiped
         self.onAllSwiped = onAllSwiped
         self.bookmarkContent = bookmarkContent
@@ -70,8 +75,14 @@ struct SwipeableCardStack<Item: Identifiable, CardContent: View>: View {
             // 상하 여백을 넉넉히 줘서 3D flip 도중 잘리지 않도록 함
             .padding(.vertical, 24)
             .onAppear { lastItemsID = makeItemsID() }
+            .onDisappear {
+                swipeTask?.cancel()
+                swipeTask = nil
+            }
             .onChange(of: makeItemsID()) { _, newID in
                 guard newID != lastItemsID else { return }
+                swipeTask?.cancel()
+                swipeTask = nil
                 lastItemsID = newID
                 withAnimation(.easeOut(duration: 0.2)) {
                     currentIndex = 0
@@ -79,6 +90,7 @@ struct SwipeableCardStack<Item: Identifiable, CardContent: View>: View {
                     cardOpacity = 1.0
                     overlayOpacity = 0
                     isLocked = false
+                    hapticFired = false
                 }
             }
             .onChange(of: externalSwipeTrigger?.wrappedValue) { _, newValue in
@@ -211,7 +223,9 @@ struct SwipeableCardStack<Item: Identifiable, CardContent: View>: View {
     private func performSwipe(direction: SwipeDirection, fromDrag: Bool) {
         guard currentIndex < items.count, !isLocked else { return }
         isLocked = true
+        hapticFired = false
         overlayDirection = direction
+        onSwipeStart?()
 
         if !fromDrag {
             withAnimation(.easeIn(duration: 0.12)) {
@@ -221,9 +235,14 @@ struct SwipeableCardStack<Item: Identifiable, CardContent: View>: View {
 
         let delay: UInt64 = fromDrag ? 50_000_000 : 180_000_000
         let capturedIndex = currentIndex
-        Task { @MainActor in
+        let capturedItemsID = lastItemsID
+        swipeTask?.cancel()
+        swipeTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: delay)
-            guard capturedIndex == currentIndex else { return }
+            guard !Task.isCancelled,
+                  capturedItemsID == lastItemsID,
+                  capturedIndex == currentIndex,
+                  currentIndex < items.count else { return }
 
             let flyX: CGFloat = direction == .right ? flyDistance : -flyDistance
             withAnimation(.easeIn(duration: 0.20)) {
@@ -232,7 +251,10 @@ struct SwipeableCardStack<Item: Identifiable, CardContent: View>: View {
             }
 
             try? await Task.sleep(nanoseconds: 200_000_000)
-            guard capturedIndex == currentIndex else { return }
+            guard !Task.isCancelled,
+                  capturedItemsID == lastItemsID,
+                  capturedIndex == currentIndex,
+                  currentIndex < items.count else { return }
 
             let item = items[currentIndex]
             onSwiped(item, direction)
@@ -254,6 +276,7 @@ struct SwipeableCardStack<Item: Identifiable, CardContent: View>: View {
                     cardOpacity = 1.0
                 }
                 try? await Task.sleep(nanoseconds: 220_000_000)
+                guard !Task.isCancelled, capturedItemsID == lastItemsID else { return }
                 isLocked = false
             }
         }

@@ -365,8 +365,8 @@ final class SpacedRepetitionService {
             progress.streak = 0
         }
 
-        // 숙달 판정: 연속 5회 이상 정답 + easeFactor 2.5 이상
-        if progress.streak >= 5 && progress.easeFactor >= 2.5 {
+        // 숙달 판정: 연속 5회 이상 정답 + easeFactor 2.2 이상 (q=3 1회 후 q=4 반복 영구 미숙달 방지)
+        if progress.streak >= 5 && progress.easeFactor >= 2.2 {
             progress.isMastered = true
             progress.markedForReview = false
         }

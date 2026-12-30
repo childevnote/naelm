@@ -66,12 +66,10 @@ struct GrammarQuizView: View {
                 ProgressView("퀴즈 준비 중...")
             } else if showLessonComplete, let result = lessonResult {
                 LessonCompleteView(result: result) {
-                    showLessonComplete = false
                     dismiss()
                 }
             } else if viewModel.isQuizComplete {
                 Color.clear
-                    .onAppear { buildAndShowResult() }
             } else if viewModel.questions.isEmpty {
                 GrammarQuizEmptyStateView(onReload: loadQuiz)
             } else if let question = viewModel.currentQuestion {
@@ -91,6 +89,11 @@ struct GrammarQuizView: View {
                 .padding(.top, 8)
                 .transition(.move(edge: .top).combined(with: .opacity))
                 .zIndex(100)
+            }
+        }
+        .onChange(of: viewModel.isQuizComplete) { _, complete in
+            if complete && !showLessonComplete {
+                buildAndShowResult()
             }
         }
         .navigationTitle("문법 퀴즈")

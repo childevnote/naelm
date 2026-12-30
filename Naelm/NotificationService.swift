@@ -29,6 +29,7 @@ final class NotificationService {
     private let eveningReminderIdentifier = "naelm.daily.reminder.evening"
     private let recurringMorningIdentifier = "naelm.daily.reminder.recurring.morning"
     private let recurringEveningIdentifier = "naelm.daily.reminder.recurring.evening"
+    private let lookaheadDays = 14
 
     /// 하위 호환용 — 기존 단일 식별자 (제거 대상)
     private let dailyReminderIdentifier = "naelm.daily.reminder"
@@ -118,14 +119,15 @@ final class NotificationService {
             }
         }
 
-        // 2) 내일 아침/저녁 일반 학습 리마인더 예약 (어제 부분완료 메시지 오발송 방지)
-        if let tomorrow = calendar.date(byAdding: .day, value: 1, to: today) {
-            let tomorrowHours: [(id: String, hour: Int)] = [
-                (recurringMorningIdentifier, 8),
-                (recurringEveningIdentifier, reminderHour)
+        // 2) 내일부터 14일간 아침/저녁 일반 학습 리마인더 예약 (앱을 며칠 열지 않아도 알림 유지)
+        for dayOffset in 1...lookaheadDays {
+            guard let targetDay = calendar.date(byAdding: .day, value: dayOffset, to: today) else { continue }
+            let dayHours: [(id: String, hour: Int)] = [
+                ("naelm.daily.day.\(dayOffset).morning", 8),
+                ("naelm.daily.day.\(dayOffset).evening", reminderHour)
             ]
-            for item in tomorrowHours {
-                var components = calendar.dateComponents([.year, .month, .day], from: tomorrow)
+            for item in dayHours {
+                var components = calendar.dateComponents([.year, .month, .day], from: targetDay)
                 components.hour = item.hour
                 components.minute = 0
 
@@ -146,15 +148,18 @@ final class NotificationService {
 
     /// 예약된 모든 일일 학습 알림을 취소합니다.
     func cancelDailyReminder() {
-        center.removePendingNotificationRequests(
-            withIdentifiers: [
-                morningReminderIdentifier,
-                eveningReminderIdentifier,
-                recurringMorningIdentifier,
-                recurringEveningIdentifier,
-                dailyReminderIdentifier
-            ]
-        )
+        var ids = [
+            morningReminderIdentifier,
+            eveningReminderIdentifier,
+            recurringMorningIdentifier,
+            recurringEveningIdentifier,
+            dailyReminderIdentifier
+        ]
+        for dayOffset in 1...lookaheadDays {
+            ids.append("naelm.daily.day.\(dayOffset).morning")
+            ids.append("naelm.daily.day.\(dayOffset).evening")
+        }
+        center.removePendingNotificationRequests(withIdentifiers: ids)
         AppLogger.session.info("일일 학습 알림 취소됨")
     }
 }

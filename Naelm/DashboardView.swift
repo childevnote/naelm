@@ -130,18 +130,19 @@ struct DashboardView: View {
                 SettingsView().environment(authManager)
             }
             .onAppear {
-                Task { await refreshStats() }
-                consumePendingLaunchAction()
+                Task {
+                    await refreshStats()
+                    consumePendingLaunchAction()
+                }
             }
             .refreshable {
                 await refreshStats()
             }
             .onChange(of: pendingLaunchAction) { _, _ in
-                consumePendingLaunchAction()
-            }
-            .onOpenURL { url in
-                guard let action = DashboardLaunchAction(url: url) else { return }
-                handleLaunchAction(action)
+                Task {
+                    await refreshStats()
+                    consumePendingLaunchAction()
+                }
             }
             .onChange(of: showVocabSession) { _, active in
                 refreshStatsAfterSessionDismiss(isActive: active)

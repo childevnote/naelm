@@ -19,6 +19,8 @@ struct FriendTabView: View {
 
     /// 닉네임 미설정 시 Sheet 트리거
     @Binding var showNicknameSetup: Bool
+    /// 상위 화면 당겨서 새로고침 트리거
+    var refreshTrigger: UUID = UUID()
 
     @State private var showFriendSearch: Bool = false
     @State private var showFriendRequests: Bool = false
@@ -171,6 +173,11 @@ struct FriendTabView: View {
         .onChange(of: friends.map(\.friendID)) { _, _ in
             loadFriendPublicInfos()
         }
+        .onChange(of: refreshTrigger) { _, _ in
+            loadPendingCount()
+            loadPendingChallengeCount()
+            loadFriendPublicInfos()
+        }
         .sheet(isPresented: $showFriendSearch) {
             FriendSearchView()
                 .environment(authManager)
@@ -259,6 +266,10 @@ struct FriendTabView: View {
         guard !friendIDs.isEmpty else {
             hasLoadedProfiles = true
             return
+        }
+        let missing = friendIDs.filter { friendPublicInfos[$0] == nil }
+        if !missing.isEmpty {
+            hasLoadedProfiles = false
         }
         do {
             let infos = try await FriendService.shared.fetchPublicProfiles(userIDs: friendIDs)

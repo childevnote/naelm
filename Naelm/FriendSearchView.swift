@@ -7,38 +7,20 @@
 
 import SwiftUI
 import SwiftData
-import Contacts
 import UIKit
 
 // MARK: - FriendSearchView
 
 struct FriendSearchView: View {
-    private enum SearchMode: String, CaseIterable, Identifiable {
-        case code
-        case contacts
-
-        var id: String { rawValue }
-        var title: String {
-            switch self {
-            case .code: return "코드로 추가"
-            case .contacts: return "연락처 추천"
-            }
-        }
-    }
-
     @Environment(AuthenticationManager.self) var authManager
     @Environment(\.modelContext) private var modelContext
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
 
-    @State private var mode: SearchMode = .code
     @State private var friendCodeInput: String = ""
     @State private var lookupResult: PublicUserInfo?
-    @State private var contactRecommendations: [PublicUserInfo] = []
     @State private var isSearching: Bool = false
-    @State private var isLoadingContacts: Bool = false
     @State private var codeSearchError: String?
-    @State private var contactsError: String?
     @State private var actionAlertError: String?
     @State private var pendingRequestIDs: Set<String> = []
     @State private var addingFriendIDs: Set<String> = []
@@ -61,21 +43,7 @@ struct FriendSearchView: View {
                         .padding(.horizontal, 16)
                         .padding(.top, 8)
 
-                    Picker("검색 방식", selection: $mode) {
-                        ForEach(SearchMode.allCases) { mode in
-                            Text(mode.title).tag(mode)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .padding(.horizontal, 16)
-
-                    Group {
-                        if mode == .code {
-                            codeLookupContent
-                        } else {
-                            contactRecommendationContent
-                        }
-                    }
+                    codeLookupContent
                 }
             }
             .navigationTitle("친구 추가")
@@ -196,73 +164,6 @@ struct FriendSearchView: View {
         }
     }
 
-    private var contactRecommendationContent: some View {
-        VStack(spacing: 10) {
-            HStack {
-                Text("내 연락처에 있는 사람 중 NAELM을 사용 중인 친구를 찾아요")
-                    .font(.pretendard(12))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Button("새로고침") {
-                    loadContactRecommendations()
-                }
-                .font(.pretendardSemiBold(12))
-                .disabled(isLoadingContacts)
-            }
-            .padding(.horizontal, 16)
-
-            if isLoadingContacts {
-                Spacer()
-                ProgressView().tint(AppColor.primary)
-                Spacer()
-            } else if let error = contactsError {
-                Spacer()
-                Text(error)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 24)
-                Spacer()
-            } else if contactRecommendations.isEmpty {
-                Spacer()
-                VStack(spacing: 10) {
-                    Image(systemName: "person.crop.circle.badge.clock")
-                        .font(.system(size: 36))
-                        .foregroundStyle(.secondary)
-                    Text("추천할 친구를 찾지 못했어요")
-                        .font(.pretendardSemiBold(14))
-                    Text("연락처 기반 추천을 켜지 않은 회원은 친구 코드로 추가할 수 있어요.")
-                        .font(.pretendard(12))
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 24)
-                }
-                Spacer()
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: 8) {
-                        ForEach(contactRecommendations) { info in
-                            SearchResultRowView(
-                                isAlreadyFriend: existingFriendIDs.contains(info.publicID),
-                                isPending: pendingRequestIDs.contains(info.publicID),
-                                isAdding: addingFriendIDs.contains(info.publicID),
-                                info: info,
-                                onAddFriend: { addFriend(info) }
-                            )
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 16)
-                }
-            }
-        }
-        .onAppear {
-            if contactRecommendations.isEmpty && !isLoadingContacts {
-                loadContactRecommendations()
-            }
-        }
-    }
-
     private func lookupByCode() {
         let code = FriendService.normalizedFriendCode(friendCodeInput)
         guard code.count == 14 else {
@@ -299,33 +200,6 @@ struct FriendSearchView: View {
                     codeSearchError = "조회에 실패했어요. 잠시 후 다시 시도해주세요."
                     isSearching = false
                 }
-            }
-        }
-    }
-
-    private func loadContactRecommendations() {
-        guard let myID = authManager.userID else { return }
-        isLoadingContacts = true
-        contactsError = nil
-
-        Task {
-            do {
-                let hashes = try await ContactRecommendationService.fetchContactHashes()
-                let users = try await FriendService.shared.findUsersByContactHashes(hashes: Array(hashes), excludingUserID: myID)
-                await MainActor.run {
-                    contactRecommendations = users
-                }
-            } catch ContactRecommendationService.ContactError.denied {
-                await MainActor.run {
-                    contactsError = "연락처 권한이 꺼져 있어요. 설정에서 권한을 허용해주세요."
-                }
-            } catch {
-                await MainActor.run {
-                    contactsError = "연락처 추천을 불러오지 못했어요"
-                }
-            }
-            await MainActor.run {
-                isLoadingContacts = false
             }
         }
     }
@@ -504,68 +378,6 @@ private struct SearchResultRowView: View {
                     )
             }
         )
-    }
-}
-
-// MARK: - ContactRecommendationService
-
-private enum ContactRecommendationService {
-    enum ContactError: Error {
-        case denied
-    }
-
-    static func fetchContactHashes() async throws -> Set<String> {
-        let store = CNContactStore()
-        let status = CNContactStore.authorizationStatus(for: .contacts)
-
-        if status == .notDetermined {
-            let granted: Bool = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Bool, Error>) in
-                store.requestAccess(for: .contacts) { granted, error in
-                    if let error {
-                        continuation.resume(throwing: error)
-                    } else {
-                        continuation.resume(returning: granted)
-                    }
-                }
-            }
-            if !granted { throw ContactError.denied }
-        } else if status != .authorized {
-            throw ContactError.denied
-        }
-
-        return try await Task.detached {
-            let keys: [CNKeyDescriptor] = [
-                CNContactPhoneNumbersKey as CNKeyDescriptor,
-                CNContactEmailAddressesKey as CNKeyDescriptor
-            ]
-            let request = CNContactFetchRequest(keysToFetch: keys)
-
-            var hashes = Set<String>()
-            try store.enumerateContacts(with: request) { contact, _ in
-                // 1. 전화번호 추출 (숫자만 남기고, 국가코드 정규화 등 가능하나 여기선 단순 숫자만 사용)
-                for phoneNumber in contact.phoneNumbers {
-                    let digits = phoneNumber.value.stringValue.components(separatedBy: CharacterSet.decimalDigits.inverted).joined()
-                    if !digits.isEmpty {
-                        hashes.insert(FriendService.hashContactIdentifier(digits))
-                        // 국가 코드 없이 저장된 경우 대비 010 형태도 추가 (한국 기준)
-                        if digits.hasPrefix("010") {
-                            let withCountryCode = "82" + digits.dropFirst()
-                            hashes.insert(FriendService.hashContactIdentifier(withCountryCode))
-                        }
-                    }
-                }
-                
-                // 2. 이메일 주소 추출
-                for email in contact.emailAddresses {
-                    let address = email.value as String
-                    let normalizedEmail = address.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                    if !normalizedEmail.isEmpty {
-                        hashes.insert(FriendService.hashContactIdentifier(normalizedEmail))
-                    }
-                }
-            }
-            return hashes
-        }.value
     }
 }
 

@@ -93,11 +93,18 @@ final class QuizViewModel {
 
         let targetLevels = TOEICScoreRange.frequencyLevels(forTarget: targetScore)
 
-        // 이미 숙달한 문법 ID 가져오기
-        let masteredPred = #Predicate<LearningProgress> {
-            $0.userID == userID && $0.itemType == "grammar" && $0.isMastered == true
+        // ── 2) 모든 문법 진행 기록 조회 (숙달 vs 미래 복습 대기 분리) ──
+        let now = Date()
+        let progressPred = #Predicate<LearningProgress> {
+            $0.userID == userID && $0.itemType == "grammar"
         }
-        let masteredIDs = Set((try? context.fetch(FetchDescriptor<LearningProgress>(predicate: masteredPred)))?.compactMap { $0.grammar?.grammarID } ?? [])
+        let allProgresses = (try? context.fetch(FetchDescriptor<LearningProgress>(predicate: progressPred))) ?? []
+        let masteredIDs = Set(allProgresses.filter(\.isMastered).compactMap { $0.grammar?.grammarID })
+        let scheduledFutureProgresses = allProgresses
+            .filter { !$0.isMastered && $0.nextReviewDate > now }
+            .sorted { $0.nextReviewDate < $1.nextReviewDate }
+        let scheduledFutureIDs = Set(scheduledFutureProgresses.compactMap { $0.grammar?.grammarID })
+        let scheduledFutureOrder = scheduledFutureProgresses.compactMap(\.grammar)
 
         // 전체 문법 가져오기
         let allDescriptor = FetchDescriptor<Grammar>(sortBy: [SortDescriptor(\.difficultyLevel)])
@@ -105,60 +112,24 @@ final class QuizViewModel {
         do { allGrammar = try context.fetch(allDescriptor) }
         catch { isLoading = false; return }
 
-        // 비숙달 문법만
-        let nonMastered = allGrammar.filter { !masteredIDs.contains($0.grammarID) }
-
         let totalQuiz = max(1, questionCount ?? dailyGoal)
-
-        // ── SRS 복습 우선 편입 (최대 30%) ──
         let srsReview = SpacedRepetitionService.fetchDueGrammar(userID: userID, context: context)
-            .filter { !masteredIDs.contains($0.grammarID) }
-        let srsSlot = min(srsReview.count, totalQuiz * 3 / 10)
-        let srsItems = Array(srsReview.prefix(srsSlot))
-        let srsIDs = Set(srsItems.map(\.grammarID))
 
-        // ── 워밍업 (첫 1문제: difficultyLevel=1) ──
-        let warmupCandidates = nonMastered.filter {
-            $0.difficultyLevel == 1 && !srsIDs.contains($0.grammarID)
-        }.shuffled()
-        let warmupCount = min(1, warmupCandidates.count)
-        let warmupItems = Array(warmupCandidates.prefix(warmupCount))
-        let warmupIDs = Set(warmupItems.map(\.grammarID))
-
-        // ── 메인 덱 (40%/60%) ──
-        let remainSlot = max(0, totalQuiz - srsSlot - warmupCount)
-        let currentLevelFreq = CardViewModel.frequencyLevel(fromEstimatedLevel: estimatedLevel)
-        let currentLevel = nonMastered.filter {
-            $0.difficultyLevel == currentLevelFreq && !srsIDs.contains($0.grammarID) && !warmupIDs.contains($0.grammarID)
-        }.shuffled()
-        let targetLevel = nonMastered.filter {
-            targetLevels.contains($0.difficultyLevel) && $0.difficultyLevel != currentLevelFreq
-            && !srsIDs.contains($0.grammarID) && !warmupIDs.contains($0.grammarID)
-        }.shuffled()
-
-        var mainItems: [Grammar] = []
-        if remainSlot > 0 {
-            let currentCount = min(remainSlot, max(1, Int(Double(remainSlot) * 0.4)))
-            let targetCount = max(0, remainSlot - currentCount)
-
-            mainItems += Array(currentLevel.prefix(currentCount))
-            mainItems += Array(targetLevel.prefix(targetCount))
-
-            // 부족분 보충
-            if mainItems.count < remainSlot {
-                let existing = Set(mainItems.map(\.grammarID)).union(srsIDs).union(warmupIDs)
-                let more = nonMastered.filter { !existing.contains($0.grammarID) }.shuffled()
-                mainItems += Array(more.prefix(remainSlot - mainItems.count))
-            }
-        }
-
-        // 최종 조립: 워밍업 → SRS → 메인 (메인만 셔플)
-        mainItems.shuffle()
-        var quizItems: [Grammar] = warmupItems + srsItems + mainItems
-
-        // 중복 제거
-        var seenIDs = Set<String>()
-        quizItems = quizItems.filter { seenIDs.insert($0.grammarID).inserted }
+        let quizItems = StudyDeckSelector.selectDeck(
+            allItems: allGrammar,
+            dueItems: srsReview,
+            masteredIDs: masteredIDs,
+            scheduledFutureIDs: scheduledFutureIDs,
+            scheduledFutureOrder: scheduledFutureOrder,
+            estimatedLevel: estimatedLevel,
+            targetScore: targetScore,
+            sessionCount: totalQuiz,
+            srsRatio: 0.3,
+            maxWarmup: 1,
+            shuffleMain: true,
+            idOf: \.grammarID,
+            levelOf: \.difficultyLevel
+        )
 
         questions = quizItems.compactMap { grammar in
             generateQuestion(from: grammar, allGrammar: allGrammar)

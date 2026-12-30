@@ -100,8 +100,7 @@ struct FriendRowView: View {
         totalXP: 3200,
         streak: 12,
         weeklyXP: 350,
-        recordName: "profile_friend1",
-        contactHashes: []
+        recordName: "profile_friend1"
     )
 
     FriendRowView(friendship: friendship, publicInfo: publicInfo)
