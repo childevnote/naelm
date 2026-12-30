@@ -7,41 +7,60 @@
 
 import SwiftUI
 import MessageUI
+import UIKit
 
 // MARK: - Feedback View
 
 struct FeedbackView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.openURL) private var openURL
+    @FocusState private var isEditorFocused: Bool
 
     @State private var feedbackText: String = ""
     @State private var showMailComposer: Bool = false
     @State private var showMailUnavailableAlert: Bool = false
     @State private var showSentConfirmation: Bool = false
+    @State private var showSendErrorAlert: Bool = false
+    @State private var showCopiedToast: Bool = false
 
     private let developerEmail = "childevnote@gmail.com"
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 24) {
-                Spacer().frame(height: 8)
+            ScrollView {
+                VStack(spacing: 24) {
+                    Spacer().frame(height: 8)
 
-                // 아이콘
-                Image(systemName: "envelope.badge.fill")
-                    .font(.system(size: 50))
-                    .foregroundStyle(AppPalette.forest)
+                    Image(systemName: "envelope.badge.fill")
+                        .font(.system(size: 50))
+                        .foregroundStyle(AppColor.primary)
 
-                VStack(spacing: 8) {
-                    Text("개선사항 보내기")
-                        .font(.title2).fontWeight(.bold)
-                    Text("앱 사용 중 불편하거나 개선이 필요한 점을\n자유롭게 작성해주세요.")
-                        .font(.subheadline).foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                }
+                    VStack(spacing: 8) {
+                        Text("개선사항 보내기")
+                            .font(.pretendardBold(22))
+                        Text("앱 사용 중 불편하거나 개선이 필요한 점을\n자유롭게 작성해주세요.")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
 
-                // 텍스트 입력
-                TextEditor(text: $feedbackText)
-                    .frame(minHeight: 150)
-                    .padding(8)
+                    // 텍스트 입력
+                    ZStack(alignment: .topLeading) {
+                        TextEditor(text: $feedbackText)
+                            .focused($isEditorFocused)
+                            .scrollContentBackground(.hidden)
+                            .font(.pretendard(15))
+                            .frame(minHeight: 150)
+                            .padding(8)
+                        if feedbackText.isEmpty {
+                            Text("불편한 점이나 제안하고 싶은 기능을 적어주세요.")
+                                .font(.pretendard(15))
+                                .foregroundStyle(.tertiary)
+                                .padding(.horizontal, 13)
+                                .padding(.vertical, 16)
+                                .allowsHitTesting(false)
+                        }
+                    }
                     .background(
                         RoundedRectangle(cornerRadius: 12)
                             .fill(Color(.secondarySystemBackground))
@@ -52,35 +71,48 @@ struct FeedbackView: View {
                     )
                     .padding(.horizontal, 24)
 
-                // 전송 버튼
-                Button {
-                    sendFeedback()
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "paperplane.fill")
-                        Text("전송하기")
+                    // 전송 버튼
+                    Button {
+                        isEditorFocused = false
+                        sendFeedback()
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "paperplane.fill")
+                            Text("전송하기")
+                        }
+                        .font(.pretendardBold(16))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 16)
+                        .background(
+                            RoundedRectangle(cornerRadius: 14)
+                                .fill(feedbackText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                      ? Color.gray.opacity(0.6)
+                                      : AppPalette.forest)
+                        )
                     }
-                    .font(.headline).fontWeight(.bold)
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 16)
-                    .background(
-                        RoundedRectangle(cornerRadius: 14)
-                            .fill(feedbackText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                  ? Color.gray
-                                  : AppPalette.forest)
-                    )
-                }
-                .disabled(feedbackText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .padding(.horizontal, 24)
+                    .disabled(feedbackText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .padding(.horizontal, 24)
 
-                Spacer()
+                    if showCopiedToast {
+                        Text("이메일 주소가 복사되었어요 (\(developerEmail))")
+                            .font(.caption)
+                            .foregroundStyle(AppColor.primary)
+                    }
+                }
+                .padding(.bottom, 24)
             }
+            .scrollDismissesKeyboard(.interactively)
+            .background(AppGradient.background(scheme: colorScheme).ignoresSafeArea())
             .navigationTitle("개선사항")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button("닫기") { dismiss() }
+                }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("완료") { isEditorFocused = false }
                 }
             }
             .sheet(isPresented: $showMailComposer) {
@@ -89,17 +121,34 @@ struct FeedbackView: View {
                     subject: "[Naelm] 개선사항 피드백",
                     body: feedbackText,
                     onResult: { result in
-                        if result == .sent {
+                        switch result {
+                        case .sent:
                             showSentConfirmation = true
                             feedbackText = ""
+                        case .failed:
+                            showSendErrorAlert = true
+                        default:
+                            break
                         }
                     }
                 )
             }
-            .alert("메일 전송 불가", isPresented: $showMailUnavailableAlert) {
+            .alert("메일 앱 설정 필요", isPresented: $showMailUnavailableAlert) {
+                Button("이메일 주소 복사") {
+                    UIPasteboard.general.string = developerEmail
+                    showCopiedToast = true
+                }
+                Button("기본 메일 앱으로 열기") {
+                    openMailtoFallback()
+                }
+                Button("닫기", role: .cancel) {}
+            } message: {
+                Text("기본 Mail 앱 계정이 설정되어 있지 않아요.\n아래 주소로 직접 보내거나 주소를 복사해주세요.\n\(developerEmail)")
+            }
+            .alert("전송 실패", isPresented: $showSendErrorAlert) {
                 Button("확인", role: .cancel) {}
             } message: {
-                Text("이 기기에서 메일 전송이 불가합니다.\n설정에서 메일 계정을 추가해주세요.")
+                Text("메일 전송 중 오류가 발생했어요. 잠시 후 다시 시도해주세요.")
             }
             .alert("전송 완료", isPresented: $showSentConfirmation) {
                 Button("확인") { dismiss() }
@@ -114,6 +163,19 @@ struct FeedbackView: View {
             showMailComposer = true
         } else {
             showMailUnavailableAlert = true
+        }
+    }
+
+    private func openMailtoFallback() {
+        var components = URLComponents()
+        components.scheme = "mailto"
+        components.path = developerEmail
+        components.queryItems = [
+            URLQueryItem(name: "subject", value: "[Naelm] 개선사항 피드백"),
+            URLQueryItem(name: "body", value: feedbackText)
+        ]
+        if let url = components.url {
+            openURL(url)
         }
     }
 }
@@ -153,8 +215,10 @@ struct MailComposerView: UIViewControllerRepresentable {
             didFinishWith result: MFMailComposeResult,
             error: Error?
         ) {
-            onResult?(result)
-            controller.dismiss(animated: true)
+            // 시트 닫힘 완료 후 콜백 호출하여 Alert 누락 방지
+            controller.dismiss(animated: true) { [weak self] in
+                self?.onResult?(result)
+            }
         }
     }
 }

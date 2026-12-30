@@ -71,13 +71,13 @@ struct BookmarkListView: View {
                     .font(.pretendardMedium(14))
                     .foregroundStyle(AppColor.primary)
                 Spacer()
-                Toggle("뜻 보기", isOn: $showMeaning)
-                    .font(.subheadline)
-                    .labelsHidden()
-                    .tint(AppPalette.leaf)
-                Text("뜻 보기")
-                    .font(.caption)
-                    .foregroundStyle(AppPalette.leaf)
+                Toggle(isOn: $showMeaning) {
+                    Text("뜻 보기")
+                        .font(.caption)
+                        .foregroundStyle(AppPalette.leaf)
+                }
+                .fixedSize()
+                .tint(AppPalette.leaf)
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 10)
@@ -360,7 +360,7 @@ struct BookmarkListView: View {
 
         var matchText = AttributedString(match)
         matchText.foregroundColor = AppColor.primary
-        matchText.font = .body.bold()
+        matchText.font = .pretendardBold(12)
 
         var suffixText = AttributedString(suffix)
         suffixText.foregroundColor = .secondary
@@ -386,6 +386,10 @@ struct BookmarkListView: View {
             bookmarks.remove(at: idx)
         }
         try? modelContext.save()
+        // 삭제 후 유효하지 않게 된 활성 필터 초기화
+        if !availableCategories.contains(selectedCategory) { selectedCategory = "전체" }
+        if !availablePartsOfSpeech.contains(selectedPartOfSpeech) { selectedPartOfSpeech = "전체" }
+        if selectedLevel != 0 && !availableLevels.contains(selectedLevel) { selectedLevel = 0 }
     }
 
     private func deleteBookmarks(at offsets: IndexSet) {

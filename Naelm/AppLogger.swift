@@ -12,7 +12,7 @@ import os
 /// ARCH FIX: 민감 정보(userID 등)는 \(value, privacy: .private) 사용 권장
 enum AppLogger {
 
-    private static let subsystem = "com.toeigo"
+    private static let subsystem = "kdj.Naelm"
 
     static let auth     = Logger(subsystem: subsystem, category: "Auth")
     static let data     = Logger(subsystem: subsystem, category: "Data")

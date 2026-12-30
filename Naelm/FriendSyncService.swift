@@ -28,81 +28,103 @@ final class FriendSyncService {
         userID: String,
         context: ModelContext
     ) {
-        // 게스트 유저는 친구 기능 비활성화
-        guard !userID.hasPrefix("guest_") else { return }
-
+        guard !userID.hasPrefix("guest_"), !userID.hasPrefix("dev_user_") else { return }
         Task {
-            do {
-                // UserProfile 조회
-                let predicate = #Predicate<UserProfile> { $0.userID == userID }
-                let descriptor = FetchDescriptor<UserProfile>(predicate: predicate)
-                guard let profile = try? context.fetch(descriptor).first else { return }
-
-                // isPublicProfileRegistered 확인
-                guard profile.isPublicProfileRegistered else { return }
-
-                // GamificationService로 통계 계산
-                let totalXP = GamificationService.totalXP(userID: userID, context: context)
-                let streak = GamificationService.currentStreak(userID: userID, context: context)
-
-                // 이번 달 XP 계산 (RankingService 활용)
-                RankingService.updateMonthlyScore(userID: userID, context: context)
-                let monthlyXP = RankingService.fetchOrCreateMonthlyScore(userID: userID, context: context).score
-
-                // 이번 주 XP 계산 (최근 7일 UserActivity.xpEarned 합산)
-                let weeklyXP = calculateWeeklyXP(userID: userID, context: context)
-
-                // Public Profile 업데이트
-                try await FriendService.shared.upsertPublicProfile(
-                    userID: userID,
-                    nickname: profile.nickname,
-                    monthlyXP: monthlyXP,
-                    totalXP: totalXP,
-                    streak: streak,
-                    weeklyXP: weeklyXP,
-                    estimatedLevel: profile.estimatedLevel,
-                    targetScore: profile.targetScore
-                )
-                AppLogger.friend.info("Public profile synced")
-            } catch {
-                AppLogger.friend.warning("Failed to sync public profile: \(error.localizedDescription)")
-            }
+            await syncPublicProfile(userID: userID, context: context)
         }
-
-        // 내가 보낸 친구 요청 중 수락된 것이 있으면 로컬 Friendship 업데이트
         syncAcceptedOutgoingRequests(userID: userID, context: context)
     }
 
-    /// 내가 보낸 요청(requestedByMe=true, isPending=true)을 CloudKit에서 확인하여
-    /// 상대방이 수락한 경우 로컬 Friendship을 isFriend=true로 업데이트합니다.
+    /// 공개 프로필을 최신 통계로 CloudKit Public DB에 동기화하고, 성공 시에만 isPublicProfileRegistered = true 설정합니다.
+    @discardableResult
+    func syncPublicProfile(
+        userID: String,
+        context: ModelContext
+    ) async -> Bool {
+        guard !userID.hasPrefix("guest_"), !userID.hasPrefix("dev_user_") else { return false }
+
+        do {
+            let predicate = #Predicate<UserProfile> { $0.userID == userID }
+            let descriptor = FetchDescriptor<UserProfile>(predicate: predicate)
+            guard let profile = try? context.fetch(descriptor).first,
+                  !profile.nickname.isEmpty else { return false }
+
+            let totalXP = GamificationService.totalXP(userID: userID, context: context)
+            let streak = GamificationService.currentStreak(userID: userID, context: context)
+
+            RankingService.updateMonthlyScore(userID: userID, context: context)
+            let monthlyXP = RankingService.fetchOrCreateMonthlyScore(userID: userID, context: context).score
+            let weeklyXP = calculateWeeklyXP(userID: userID, context: context)
+
+            try await FriendService.shared.upsertPublicProfile(
+                userID: userID,
+                nickname: profile.nickname,
+                monthlyXP: monthlyXP,
+                totalXP: totalXP,
+                streak: streak,
+                weeklyXP: weeklyXP,
+                estimatedLevel: profile.estimatedLevel,
+                targetScore: profile.targetScore
+            )
+            if !profile.isPublicProfileRegistered {
+                profile.isPublicProfileRegistered = true
+                try? context.save()
+            }
+            AppLogger.friend.info("Public profile synced")
+            return true
+        } catch {
+            AppLogger.friend.warning("Failed to sync public profile: \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    /// 내가 보낸 요청의 수락/거절 및 기존 친구의 양방향 삭제("removed") 상태를 동기화합니다.
     func syncAcceptedOutgoingRequests(userID: String, context: ModelContext) {
-        guard !userID.hasPrefix("guest_") else { return }
+        guard !userID.hasPrefix("guest_"), !userID.hasPrefix("dev_user_") else { return }
 
         Task {
-            let predicate = #Predicate<Friendship> {
-                $0.userID == userID &&
-                $0.requestedByMe == true &&
-                $0.isPending == true &&
-                $0.cloudRequestRecordID != ""
-            }
-            let descriptor = FetchDescriptor<Friendship>(predicate: predicate)
-            let pendingFriendships = (try? context.fetch(descriptor)) ?? []
-            guard !pendingFriendships.isEmpty else { return }
+            await syncFriendRelationships(userID: userID, context: context)
+        }
+    }
 
-            for friendship in pendingFriendships {
-                guard let info = try? await FriendService.shared.fetchSentRequest(
-                    recordName: friendship.cloudRequestRecordID
-                ) else { continue }
+    func syncFriendRelationships(userID: String, context: ModelContext) async {
+        guard !userID.hasPrefix("guest_"), !userID.hasPrefix("dev_user_") else { return }
 
-                if info.status == "accepted" {
-                    friendship.isFriend = true
+        let predicate = #Predicate<Friendship> {
+            $0.userID == userID &&
+            ($0.isPending == true || $0.isFriend == true) &&
+            $0.cloudRequestRecordID != ""
+        }
+        let descriptor = FetchDescriptor<Friendship>(predicate: predicate)
+        let friendships = (try? context.fetch(descriptor)) ?? []
+        guard !friendships.isEmpty else { return }
+
+        var didChange = false
+        for friendship in friendships {
+            guard let info = try? await FriendService.shared.fetchSentRequest(
+                recordName: friendship.cloudRequestRecordID
+            ) else { continue }
+
+            if friendship.requestedByMe && friendship.isPending && info.status == "accepted" {
+                friendship.isFriend = true
+                friendship.isPending = false
+                didChange = true
+                AppLogger.friend.info("Outgoing friend request accepted, updated local Friendship")
+            } else if info.status == "declined" {
+                if friendship.isPending {
                     friendship.isPending = false
-                    AppLogger.friend.info("Outgoing friend request accepted, updated local Friendship")
-                } else if info.status == "declined" || info.status == "removed" {
+                    didChange = true
+                }
+            } else if info.status == "removed" {
+                if friendship.isFriend || friendship.isPending {
+                    friendship.isFriend = false
                     friendship.isPending = false
-                    AppLogger.friend.info("Outgoing friend request declined/removed")
+                    didChange = true
+                    AppLogger.friend.info("Friend removed remotely, updated local Friendship")
                 }
             }
+        }
+        if didChange {
             try? context.save()
         }
     }

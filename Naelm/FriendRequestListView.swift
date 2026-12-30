@@ -19,6 +19,8 @@ struct FriendRequestListView: View {
 
     @State private var requests: [FriendRequestInfo] = []
     @State private var isLoading: Bool = true
+    @State private var loadError: String? = nil
+    @State private var processingIDs: Set<String> = []
 
     var body: some View {
         NavigationStack {
@@ -29,8 +31,20 @@ struct FriendRequestListView: View {
                     if isLoading {
                         VStack {
                             Spacer()
-                            ProgressView().tint(AppPalette.forest)
+                            ProgressView().tint(AppColor.primary)
                             Spacer()
+                        }
+                    } else if let loadError {
+                        VStack(spacing: 12) {
+                            Image(systemName: "exclamationmark.triangle")
+                                .font(.system(size: 40))
+                                .foregroundStyle(.secondary)
+                            Text(loadError)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                            Button("다시 시도") { loadRequests() }
+                                .buttonStyle(.bordered)
+                                .tint(AppColor.primary)
                         }
                     } else if requests.isEmpty {
                         VStack(spacing: 12) {
@@ -59,7 +73,7 @@ struct FriendRequestListView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("닫기") { dismiss() }
-                        .foregroundStyle(AppPalette.forest)
+                        .foregroundStyle(AppColor.primary)
                 }
             }
             .onAppear { loadRequests() }
@@ -98,6 +112,7 @@ struct FriendRequestListView: View {
             Spacer()
 
             // 수락/거절 버튼
+            let isProcessing = processingIDs.contains(request.recordName)
             HStack(spacing: 8) {
                 Button {
                     acceptRequest(request)
@@ -109,6 +124,7 @@ struct FriendRequestListView: View {
                         .padding(.vertical, 6)
                         .background(Capsule().fill(AppPalette.forest))
                 }
+                .disabled(isProcessing)
 
                 Button {
                     declineRequest(request)
@@ -120,6 +136,7 @@ struct FriendRequestListView: View {
                         .padding(.vertical, 6)
                         .background(Capsule().fill(Color(.tertiarySystemFill)))
                 }
+                .disabled(isProcessing)
             }
         }
         .padding(14)
@@ -153,10 +170,12 @@ struct FriendRequestListView: View {
             return
         }
         isLoading = true
+        loadError = nil
         Task {
             do {
                 requests = try await FriendService.shared.fetchPendingRequests(toUserID: myID)
             } catch {
+                loadError = "친구 요청을 불러오지 못했어요."
                 requests = []
             }
             isLoading = false
@@ -166,9 +185,12 @@ struct FriendRequestListView: View {
     // MARK: - 수락
 
     private func acceptRequest(_ request: FriendRequestInfo) {
-        guard let myID = authManager.userID else { return }
+        guard let myID = authManager.userID,
+              !processingIDs.contains(request.recordName) else { return }
+        processingIDs.insert(request.recordName)
 
         Task {
+            defer { processingIDs.remove(request.recordName) }
             do {
                 try await FriendService.shared.updateFriendRequestStatus(
                     recordName: request.recordName,
@@ -184,6 +206,8 @@ struct FriendRequestListView: View {
                 }) {
                     existing.isFriend = true
                     existing.isPending = false
+                    existing.friendNickname = request.fromNickname
+                    existing.cloudRequestRecordID = request.recordName
                 } else {
                     let friendship = Friendship(
                         userID: myID,
@@ -198,7 +222,6 @@ struct FriendRequestListView: View {
                 }
                 try? modelContext.save()
 
-                // 목록에서 제거
                 requests.removeAll { $0.recordName == request.recordName }
             } catch {
                 AppLogger.friend.warning("Failed to accept friend request: \(error.localizedDescription)")
@@ -209,9 +232,12 @@ struct FriendRequestListView: View {
     // MARK: - 거절
 
     private func declineRequest(_ request: FriendRequestInfo) {
-        guard let myID = authManager.userID else { return }
+        guard let myID = authManager.userID,
+              !processingIDs.contains(request.recordName) else { return }
+        processingIDs.insert(request.recordName)
 
         Task {
+            defer { processingIDs.remove(request.recordName) }
             do {
                 try await FriendService.shared.updateFriendRequestStatus(
                     recordName: request.recordName,

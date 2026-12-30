@@ -50,10 +50,25 @@ struct FriendDetailView: View {
 
                 // 2. 핵심 통계 그리드
                 if !isLoading {
-                    statsGrid
-
-                    // 3. 레벨 프로그레스 바
-                    levelProgressCard
+                    if publicInfo == nil {
+                        VStack(spacing: 12) {
+                            Image(systemName: "wifi.exclamationmark")
+                                .font(.system(size: 32))
+                                .foregroundStyle(.secondary)
+                            Text("친구 프로필을 불러오지 못했어요.")
+                                .font(.pretendardMedium(14))
+                                .foregroundStyle(.secondary)
+                            Button("다시 시도") { loadPublicInfo() }
+                                .buttonStyle(.bordered)
+                                .tint(AppColor.primary)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(24)
+                        .glassCard(cornerRadius: 24, scheme: colorScheme)
+                    } else {
+                        statsGrid
+                        levelProgressCard
+                    }
 
                     // 4. 스트릭 대결 카드
                     challengeCard
@@ -141,12 +156,12 @@ struct FriendDetailView: View {
 
     private var statsGrid: some View {
         LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
-            statItem(icon: "flame.fill", label: "연속 학습일", value: "\(streak)일", color: .orange)
+            statItem(icon: "flame.fill", label: "연속 학습일", value: "\(streak)일", color: AppPalette.warning)
             statItem(icon: "star.fill", label: "총 획득 XP", value: "\(totalXP) XP", color: AppPalette.gold)
-            statItem(icon: "calendar.badge.plus", label: "이번 주 XP", value: "\(weeklyXP) XP", color: AppPalette.forest)
+            statItem(icon: "calendar.badge.plus", label: "이번 주 XP", value: "\(weeklyXP) XP", color: AppColor.primary)
             statItem(icon: "chart.bar.fill", label: "레벨", value: "Lv.\(level)", color: AppPalette.leaf)
-            statItem(icon: "graduationcap.fill", label: "현재 수준", value: currentLevelLabel, color: .blue)
-            statItem(icon: "target", label: "목표 점수", value: "\(targetScore)점", color: .purple)
+            statItem(icon: "graduationcap.fill", label: "현재 수준", value: currentLevelLabel, color: AppPalette.mint)
+            statItem(icon: "target", label: "목표 점수", value: "\(targetScore)점", color: AppColor.primary)
         }
     }
 
@@ -220,7 +235,7 @@ struct FriendDetailView: View {
                             Spacer()
                             Text("다음 레벨까지 \(xpToNext) XP")
                                 .font(.pretendardMedium(10))
-                                .foregroundStyle(.secondary.opacity(0.75))
+                                .foregroundStyle(levelGaugeProgress > 0.55 ? Color.white : Color.primary)
                             Spacer()
                         }
                     }
@@ -391,13 +406,15 @@ struct FriendDetailView: View {
 // MARK: - Preview
 
 #Preview {
+    @Previewable @State var auth = AuthenticationManager()
     let friendship = Friendship(
         userID: "me",
         friendID: "friend1",
         isFriend: true,
         friendNickname: "토익왕"
     )
-    return NavigationStack {
+    NavigationStack {
         FriendDetailView(friendship: friendship)
+            .environment(auth)
     }
 }

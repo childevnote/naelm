@@ -12,7 +12,7 @@ struct MyPageHeaderView: View {
                 .foregroundStyle(.primary)
             Text(encouragement)
                 .font(.pretendardMedium(15))
-                .foregroundStyle(AppPalette.forest.opacity(0.80))
+                .foregroundStyle(AppColor.primary.opacity(0.88))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.top, 4)
@@ -86,8 +86,8 @@ struct ProfileCardView: View {
                 LevelGaugeRowView(totalXP: totalXP)
 
                 HStack(spacing: 12) {
-                    statCard(icon: "target", label: "목표", value: targetLabel, color: AppPalette.forest)
-                    statCard(icon: "flame.fill", label: "연속학습", value: "\(streak)일", color: .orange)
+                    statCard(icon: "target", label: "목표", value: targetLabel, color: AppColor.primary)
+                    statCard(icon: "flame.fill", label: "연속학습", value: "\(streak)일", color: AppPalette.warning)
                     statCard(icon: "star.fill", label: "총 XP", value: "\(totalXP)", color: AppPalette.gold)
                 }
             }
@@ -169,14 +169,13 @@ struct LevelGaugeRowView: View {
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
                     Capsule()
-                        .fill(AppPalette.forest.opacity(0.12))
+                        .fill(AppColor.primary.opacity(0.18))
                         .frame(height: 18)
-                        .colorMultiply(AppPalette.forest.opacity(0.12))
 
                     Capsule()
                         .fill(
                             LinearGradient(
-                                colors: [AppPalette.forest.opacity(0.75), AppPalette.leaf],
+                                colors: [AppPalette.forest.opacity(0.85), AppPalette.leaf],
                                 startPoint: .leading,
                                 endPoint: .trailing
                             )
@@ -188,7 +187,7 @@ struct LevelGaugeRowView: View {
                         Spacer()
                         Text("다음 레벨까지 \(xpToNext) XP")
                             .font(.pretendardMedium(10))
-                            .foregroundStyle(.opacity(0.75))
+                            .foregroundStyle(levelGaugeProgress > 0.55 ? Color.white : Color.primary)
                         Spacer()
                     }
                 }
@@ -231,9 +230,9 @@ struct GoalSectionView: View {
                         Text("목표 점수 변경")
                             .font(.pretendardMedium(13))
                         Image(systemName: "chevron.right")
-                            .font(.caption2)
+                            .font(.pretendard(11))
                     }
-                    .foregroundStyle(AppPalette.forest)
+                    .foregroundStyle(AppColor.primary)
                 }
             }
             if let p = profile {
@@ -292,14 +291,14 @@ struct TargetScorePickerSheetView: View {
             HStack {
                 Button("취소") { onCancel() }
                     .font(.pretendardMedium(16))
-                    .foregroundStyle(AppPalette.forest)
+                    .foregroundStyle(AppColor.primary)
                 Spacer()
                 Text("목표 점수 변경")
                     .font(.pretendardSemiBold(17))
                 Spacer()
                 Button("변경하기") { onConfirm() }
                     .font(.pretendardSemiBold(16))
-                    .foregroundStyle(AppPalette.forest)
+                    .foregroundStyle(AppColor.primary)
             }
             .padding(.horizontal, 20)
             .padding(.bottom, 16)
@@ -330,17 +329,17 @@ struct TargetScorePickerSheetView: View {
                                     Spacer()
                                     if selectedTargetScore == score {
                                         Image(systemName: "checkmark.circle.fill")
-                                            .foregroundStyle(AppPalette.forest)
+                                            .foregroundStyle(AppColor.primary)
                                     }
                                 }
                                 .padding(16)
                                 .background(
                                     RoundedRectangle(cornerRadius: 12)
-                                        .fill(selectedTargetScore == score ? AppPalette.forest.opacity(0.12) : Color(.secondarySystemBackground))
+                                        .fill(selectedTargetScore == score ? AppColor.primary.opacity(0.14) : Color(.secondarySystemBackground))
                                 )
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 12)
-                                        .stroke(selectedTargetScore == score ? AppPalette.forest : .clear, lineWidth: 2)
+                                        .stroke(selectedTargetScore == score ? AppColor.primary : .clear, lineWidth: 2)
                                 )
                             }
                             .buttonStyle(.plain)
@@ -360,20 +359,62 @@ struct QuizCategoryChartView: View {
     let categoryCorrect: [String: Int]
     let categoryIncorrect: [String: Int]
 
-    private static let categoryKoreanNames: [String: String] = [
+    static let categoryKoreanNames: [String: String] = [
         "Agreement": "일치",
-        "Subject-Verb Agreement": "주어-동사 일치",
+        "Article": "관사",
+        "Causative": "사역 표현",
+        "Causative Verb": "사역 동사",
+        "Cleft Sentence": "강조 구문",
         "Collocation": "연어",
+        "Comparative": "비교급",
+        "Comparison": "비교 구문",
+        "Compound Relative": "복합관계사",
+        "Compound Relative Adverb": "복합관계부사",
+        "Conditional": "조건절",
         "Conjunction": "접속사",
+        "Conjunction vs. Preposition": "접속사 vs 전치사",
+        "Conjunctive Adverb": "접속부사",
+        "Correlative Conjunction": "상관접속사",
+        "Emphasis": "강조",
+        "Gerund": "동명사",
+        "Gerund vs Infinitive": "동명사 vs 부정사",
+        "Gerund vs. Infinitive": "동명사 vs 부정사",
         "Gerund/Infinitive": "동명사/부정사",
+        "Grammar": "일반 문법",
+        "Indirect Question": "간접의문문",
+        "Infinitive": "부정사",
+        "Inversion": "도치",
+        "Mixed Conditional": "혼합 가정법",
+        "Modal Expression": "조동사 표현",
+        "Modal Verb": "조동사",
+        "Negation": "부정 표현",
+        "Noun Clause": "명사절",
+        "Parallel Structure": "병렬 구조",
+        "Part of Speech": "품사",
+        "Participial Construction": "분사구문",
+        "Participial Phrase": "분사구",
+        "Participle": "분사",
+        "Participle Construction": "분사구문",
+        "Passive Voice": "수동태",
+        "Phrasal Verb": "구동사",
+        "Possessive": "소유격",
         "Preposition": "전치사",
+        "Prepositional Phrase": "전치사구",
         "Pronoun": "대명사",
+        "Quantifier": "수량 형용사",
+        "Relative Adverb": "관계부사",
         "Relative Clause": "관계절",
+        "Relative Pronoun": "관계대명사",
+        "Sentence Structure": "문장 구조",
+        "Subject-Verb Agreement": "주어-동사 일치",
         "Subjunctive": "가정법",
         "Tense": "시제",
+        "Verb Pattern": "동사 구문",
         "Vocabulary": "어휘",
         "Voice": "태",
-        "Word Form": "어형"
+        "Word Form": "어형",
+        "Word Order": "어순",
+        "Other": "기타"
     ]
 
     var body: some View {
@@ -416,13 +457,14 @@ struct QuizCategoryChartView: View {
                                         .frame(height: 10)
 
                                     HStack(spacing: 0) {
-                                        RoundedRectangle(cornerRadius: 4)
+                                        Rectangle()
                                             .fill(AppPalette.mint)
                                             .frame(width: max(0, correctWidth), height: 10)
-                                        RoundedRectangle(cornerRadius: 4)
-                                            .fill(Color.red.opacity(0.6))
+                                        Rectangle()
+                                            .fill(AppPalette.error.opacity(0.65))
                                             .frame(width: max(0, barWidth - correctWidth), height: 10)
                                     }
+                                    .clipShape(RoundedRectangle(cornerRadius: 4))
                                 }
                             }
                             .frame(height: 10)

@@ -23,6 +23,8 @@ struct GrammarQuizView: View {
 
     @Environment(AuthenticationManager.self) var authManager
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dismiss) private var dismiss
 
     @State private var viewModel: QuizViewModel
@@ -32,13 +34,12 @@ struct GrammarQuizView: View {
     @State private var grammarTimer: Timer? = nil
     @State private var targetScore: Int = 700
     @State private var speedFeedback: String? = nil
+    @State private var speedFeedbackTask: Task<Void, Never>? = nil
     @State private var showLeaveAlert = false
     @State private var timerEnabled: Bool = true
     @State private var grammarTimerDurationOverride: Double = 15.0
     @State private var lessonResult: LessonResult? = nil
     @State private var showLessonComplete = false
-    // 문법 퀴즈 완주 날짜 저장 (DashboardView의 grammarCompleted 연동)
-    @AppStorage("lastGrammarQuizCompletedDate") private var lastGrammarQuizCompletedDateRaw: Double = 0
     // 정답/오답 애니메이션
     @State private var answerBounceScale: CGFloat = 1.0
     @State private var answerShakeOffset: CGFloat = 0
@@ -50,141 +51,149 @@ struct GrammarQuizView: View {
         _viewModel = State(initialValue: QuizViewModel(sessionManager: sm))
     }
 
-    private var grammarTimerDuration: Double { grammarTimerDurationOverride }
+    private var grammarTimerDuration: Double { max(1, grammarTimerDurationOverride) }
 
     var isGrammarSessionActive: Bool {
         !viewModel.questions.isEmpty && !viewModel.isQuizComplete && !viewModel.isLoading
     }
 
     var body: some View {
-        NavigationStack {
-            ZStack {
-                Color(.systemGroupedBackground)
-                    .ignoresSafeArea()
+        ZStack {
+            (colorScheme == .dark ? BrandTheme.backgroundGradientDark : BrandTheme.backgroundGradient)
+                .ignoresSafeArea()
 
-                if viewModel.isLoading {
-                    ProgressView("퀴즈 준비 중...")
-                } else if showLessonComplete, let result = lessonResult {
-                    LessonCompleteView(result: result) {
-                        showLessonComplete = false
-                        dismiss()
-                    }
-                } else if viewModel.isQuizComplete {
-                    // 완료 직후 빈 상태 → LessonCompleteView 전환 트리거
-                    Color.clear
-                        .onAppear { buildAndShowResult() }
-                } else if viewModel.questions.isEmpty {
-                    GrammarQuizEmptyStateView(onReload: loadQuiz)
-                } else if let question = viewModel.currentQuestion {
-                    quizContentView(question: question)
+            if viewModel.isLoading {
+                ProgressView("퀴즈 준비 중...")
+            } else if showLessonComplete, let result = lessonResult {
+                LessonCompleteView(result: result) {
+                    showLessonComplete = false
+                    dismiss()
                 }
-
-                // 속도 피드백 토스트
-                if let feedback = speedFeedback {
-                    VStack {
-                        Text(feedback)
-                            .font(.subheadline).fontWeight(.bold)
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 20).padding(.vertical, 10)
-                            .background(Capsule().fill(BrandTheme.accent.opacity(0.85)))
-                        Spacer()
-                    }
-                    .padding(.top, 8)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-                    .zIndex(100)
-                }
+            } else if viewModel.isQuizComplete {
+                Color.clear
+                    .onAppear { buildAndShowResult() }
+            } else if viewModel.questions.isEmpty {
+                GrammarQuizEmptyStateView(onReload: loadQuiz)
+            } else if let question = viewModel.currentQuestion {
+                quizContentView(question: question)
             }
-            .navigationTitle("문법 퀴즈")
-            .navigationBarTitleDisplayMode(.inline)
-            .navigationBarBackButtonHidden(isGrammarSessionActive)
-            .toolbar {
-                if isGrammarSessionActive {
-                    ToolbarItem(placement: .navigationBarLeading) {
-                        Button {
-                            showLeaveAlert = true
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "chevron.left")
-                                Text("나가기")
-                            }
-                            .font(.subheadline)
+
+            // 속도 피드백 토스트
+            if let feedback = speedFeedback {
+                VStack {
+                    Text(feedback)
+                        .font(.pretendardBold(15))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 20).padding(.vertical, 10)
+                        .background(Capsule().fill(AppColor.primary.opacity(0.9)))
+                    Spacer()
+                }
+                .padding(.top, 8)
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .zIndex(100)
+            }
+        }
+        .navigationTitle("문법 퀴즈")
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(isGrammarSessionActive || viewModel.isQuizComplete || showLessonComplete)
+        .toolbar(showLessonComplete || viewModel.isQuizComplete ? .hidden : .visible, for: .navigationBar)
+        .toolbar {
+            if isGrammarSessionActive {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button {
+                        showLeaveAlert = true
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "chevron.left")
+                            Text("나가기")
                         }
+                        .font(.subheadline)
                     }
                 }
             }
-            .toolbar(isGrammarSessionActive || viewModel.isQuizComplete || showLessonComplete ? .hidden : .visible, for: .tabBar)
-            .sheet(isPresented: $viewModel.showExplanation) {
-                if let question = viewModel.currentQuestion {
-                    GrammarQuizExplanationSheet(
-                        question: question,
-                        isCorrect: viewModel.selectedAnswer == question.correctAnswer,
-                        onClose: { viewModel.showExplanation = false }
-                    )
-                }
+        }
+        .toolbar(isGrammarSessionActive || viewModel.isQuizComplete || showLessonComplete ? .hidden : .visible, for: .tabBar)
+        .sheet(isPresented: $viewModel.showExplanation) {
+            if let question = viewModel.currentQuestion {
+                GrammarQuizExplanationSheet(
+                    question: question,
+                    isCorrect: viewModel.selectedAnswer == question.correctAnswer,
+                    onClose: { viewModel.showExplanation = false }
+                )
             }
-            .onAppear {
-                if viewModel.questions.isEmpty && !viewModel.isQuizComplete {
-                    loadQuiz()
-                }
-                startGrammarTimer()
+        }
+        .onAppear {
+            if viewModel.questions.isEmpty && !viewModel.isQuizComplete {
+                loadQuiz()
             }
-            .onDisappear {
+        }
+        .onDisappear {
+            stopGrammarTimer()
+            speedFeedbackTask?.cancel()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active {
+                grammarTimerRunning = false
+            } else if isGrammarSessionActive && !showLeaveAlert && !viewModel.isAnswerRevealed && timerEnabled {
+                grammarTimerRunning = true
+            }
+        }
+        .onChange(of: showLeaveAlert) { _, isShowing in
+            if isShowing {
+                grammarTimerRunning = false
+            } else if isGrammarSessionActive && !viewModel.isAnswerRevealed && timerEnabled {
+                grammarTimerRunning = true
+            }
+        }
+        .alert("문법 퀴즈를 종료할까요?", isPresented: $showLeaveAlert) {
+            Button("계속 학습", role: .cancel) {}
+            Button("나가기", role: .destructive) { dismiss() }
+        } message: {
+            Text("지금까지 푼 문제는 저장되지 않습니다.")
+        }
+        .onChange(of: viewModel.currentIndex) { _, _ in
+            resetGrammarTimer()
+            answerBounceScale = 1.0
+            answerShakeOffset = 0
+            feedbackVisible = false
+        }
+        .onChange(of: viewModel.isQuizComplete) { _, complete in
+            if complete {
                 stopGrammarTimer()
+                grammarTimerRemaining = 0
             }
-            .alert("복습을 종료하시겠습니까?", isPresented: $showLeaveAlert) {
-                Button("계속 학습", role: .cancel) {}
-                Button("종료", role: .destructive) { dismiss() }
-            } message: {
-                Text("현재까지의 복습 내용은 저장됩니다.")
-            }
-            .onChange(of: viewModel.currentIndex) { _, _ in
-                resetGrammarTimer()
-                answerBounceScale = 1.0
-                answerShakeOffset = 0
-                feedbackVisible = false
-            }
-            .onChange(of: viewModel.isQuizComplete) { _, complete in
-                if complete {
-                    stopGrammarTimer()
-                    grammarTimerRemaining = 0
-                }
-            }
-            .onChange(of: viewModel.isAnswerRevealed) { _, revealed in
-                if revealed {
-                    grammarTimerRunning = false
-                    let isCorrect = viewModel.selectedAnswer == viewModel.currentQuestion?.correctAnswer
-                    if isCorrect {
-                        // 정답: 팝 애니메이션 + 성공 햅틱
-                        HapticManager.shared.playCorrectAnswer()
-                        withAnimation(.spring(response: 0.3, dampingFraction: 0.4)) {
-                            answerBounceScale = 1.12
-                        }
-                        withAnimation(.spring(response: 0.3, dampingFraction: 0.5).delay(0.15)) {
-                            answerBounceScale = 1.0
-                        }
-                        showGrammarSpeedFeedback()
-                    } else {
-                        // 오답: 흔들기 애니메이션 + 실패 햅틱
-                        HapticManager.shared.playWrongAnswer()
-                        withAnimation(.default) {
-                            answerShakeOffset = 10
-                        }
-                        withAnimation(.interpolatingSpring(stiffness: 600, damping: 10).delay(0.05)) {
-                            answerShakeOffset = -10
-                        }
-                        withAnimation(.interpolatingSpring(stiffness: 600, damping: 10).delay(0.15)) {
-                            answerShakeOffset = 8
-                        }
-                        withAnimation(.interpolatingSpring(stiffness: 600, damping: 12).delay(0.25)) {
-                            answerShakeOffset = 0
-                        }
+        }
+        .onChange(of: viewModel.isAnswerRevealed) { _, revealed in
+            if revealed {
+                grammarTimerRunning = false
+                let isCorrect = viewModel.selectedAnswer == viewModel.currentQuestion?.correctAnswer
+                if isCorrect {
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.4)) {
+                        answerBounceScale = 1.12
                     }
-                    withAnimation(.easeOut(duration: 0.3)) {
-                        feedbackVisible = true
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.5).delay(0.15)) {
+                        answerBounceScale = 1.0
                     }
+                    if timerEnabled { showGrammarSpeedFeedback() }
                 } else {
-                    feedbackVisible = false
+                    withAnimation(.default) {
+                        answerShakeOffset = 10
+                    }
+                    withAnimation(.interpolatingSpring(stiffness: 600, damping: 10).delay(0.05)) {
+                        answerShakeOffset = -10
+                    }
+                    withAnimation(.interpolatingSpring(stiffness: 600, damping: 10).delay(0.15)) {
+                        answerShakeOffset = 8
+                    }
+                    withAnimation(.interpolatingSpring(stiffness: 600, damping: 12).delay(0.25)) {
+                        answerShakeOffset = 0
+                    }
                 }
+                withAnimation(.easeOut(duration: 0.3)) {
+                    feedbackVisible = true
+                }
+            } else {
+                feedbackVisible = false
             }
         }
     }
@@ -228,9 +237,8 @@ struct GrammarQuizView: View {
         return AppPalette.error
     }
 
-    // ARCH FIX: Timer uses Task @MainActor for safe struct state mutation
     private func startGrammarTimer() {
-        guard timerEnabled else { return }
+        guard timerEnabled, !viewModel.questions.isEmpty else { return }
         grammarTimerRemaining = grammarTimerDuration
         grammarTimerRunning = true
         grammarTimer?.invalidate()
@@ -249,9 +257,9 @@ struct GrammarQuizView: View {
     }
 
     private func resetGrammarTimer() {
+        guard timerEnabled else { return }
         grammarTimerRemaining = grammarTimerDuration
         grammarTimerRunning = true
-        // 타이머가 invalidate된 경우를 대비해 재시작
         if grammarTimer == nil || !(grammarTimer?.isValid ?? false) {
             startGrammarTimer()
         }
@@ -263,20 +271,16 @@ struct GrammarQuizView: View {
         grammarTimer = nil
     }
 
-
-    // MARK: - Quiz Complete (LessonCompleteView로 대체)
+    // MARK: - Quiz Complete
 
     private func buildAndShowResult() {
         guard let userID = authManager.userID else { dismiss(); return }
-        // 퀴즈 완주 날짜 저장 → DashboardView.grammarCompleted를 true로 만듦
-        lastGrammarQuizCompletedDateRaw = Date().timeIntervalSince1970
         let xp = sessionManager.stats.xpEarned
-        // endSession은 QuizViewModel.moveToNext/skipQuestion에서 이미 호출됨 → lastScoreDelta 사용
         let scoreDelta = viewModel.lastScoreDelta
         let streak = GamificationService.currentStreak(userID: userID, context: modelContext)
         let activity = GamificationService.todayActivity(userID: userID, context: modelContext)
-        let isFirst = (activity?.grammarStudied ?? 0) <= viewModel.questions.count
-        // 현재 추정 점수 로드 (endSession 후 갱신된 값)
+        let totalTodayItems = (activity?.wordsStudied ?? 0) + (activity?.grammarStudied ?? 0)
+        let isFirst = totalTodayItems <= viewModel.questions.count
         let profilePredicate = #Predicate<UserProfile> { $0.userID == userID }
         let updatedScore = (try? modelContext.fetch(FetchDescriptor<UserProfile>(predicate: profilePredicate)).first?.estimatedScore) ?? 0
         lessonResult = LessonResult(
@@ -290,52 +294,21 @@ struct GrammarQuizView: View {
         showLessonComplete = true
     }
 
-    private var quizResultMessage: String {
-        switch viewModel.accuracy {
-        case 0.9...1.0: return "완벽해요!"
-        case 0.7..<0.9: return "잘했어요!"
-        case 0.5..<0.7: return "조금만 더!"
-        default: return "다시 도전해봐요!"
-        }
-    }
-
-    private func statRow(icon: String, label: String, value: String) -> some View {
-        HStack {
-            Label(label, systemImage: icon)
-                .foregroundStyle(.secondary)
-            Spacer()
-            Text(value)
-                .fontWeight(.semibold)
-        }
-        .font(.subheadline)
-    }
-
-
     // MARK: - Helpers
 
     private func loadQuiz() {
         guard let userID = authManager.userID else { return }
         let predicate = #Predicate<UserProfile> { $0.userID == userID }
         let descriptor = FetchDescriptor<UserProfile>(predicate: predicate)
+        var remainingGoal: Int? = nil
         if let p = try? modelContext.fetch(descriptor).first {
             targetScore = p.targetScore
             timerEnabled = p.timerEnabled
             grammarTimerDurationOverride = Double(p.grammarTimerSeconds)
+            let todayCount = GamificationService.todayActivity(userID: userID, context: modelContext)?.grammarStudied ?? 0
+            remainingGoal = max(1, p.dailyGrammarGoal - todayCount)
         }
-        viewModel.loadQuiz(userID: userID, context: modelContext, targetScore: targetScore)
-        startGrammarTimer()
-    }
-
-    private func retryWrongAnswers() {
-        let wrongQuestions = viewModel.answers.filter { !$0.isCorrect }.map(\.question)
-        guard !wrongQuestions.isEmpty else { return }
-        viewModel.questions = wrongQuestions.shuffled()
-        viewModel.currentIndex = 0
-        viewModel.answers = []
-        viewModel.selectedAnswer = nil
-        viewModel.isAnswerRevealed = false
-        viewModel.isQuizComplete = false
-        viewModel.showExplanation = false
+        viewModel.loadQuiz(userID: userID, context: modelContext, targetScore: targetScore, questionCount: remainingGoal)
         startGrammarTimer()
     }
 
@@ -347,10 +320,11 @@ struct GrammarQuizView: View {
         else if ratio <= 0.7 { msg = "적절해요." }
         else { msg = "느리네요." }
 
+        speedFeedbackTask?.cancel()
         withAnimation(.easeInOut(duration: 0.25)) { speedFeedback = msg }
-        // ARCH FIX: Use Task instead of DispatchQueue.main.asyncAfter
-        Task { @MainActor in
+        speedFeedbackTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 1_200_000_000)
+            guard !Task.isCancelled else { return }
             withAnimation(.easeOut(duration: 0.3)) { speedFeedback = nil }
         }
     }

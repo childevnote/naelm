@@ -11,6 +11,11 @@ export async function handleRequest(request, env) {
     return jsonResponse(405, { error: "Method Not Allowed" });
   }
 
+  const missingEnv = validateEnv(env);
+  if (missingEnv) {
+    return jsonResponse(500, { error: "Server misconfigured", details: `Missing ${missingEnv}` });
+  }
+
   if (pathname === "/apple/store-token") {
     return handleStoreToken(request, env);
   }
@@ -40,6 +45,16 @@ async function handleStoreToken(request, env) {
 
   if (!tokenResponse.refreshToken) {
     return jsonResponse(502, { error: "Apple did not return refresh_token" });
+  }
+
+  if (tokenResponse.idToken) {
+    const idClaims = decodeJwtPayload(tokenResponse.idToken);
+    if (!idClaims || !idClaims.sub) {
+      return jsonResponse(502, { error: "Invalid id_token from Apple" });
+    }
+    if (idClaims.sub !== userID) {
+      return jsonResponse(403, { error: "userID does not match Apple id_token subject" });
+    }
   }
 
   const key = await tokenStoreKey(userID);
@@ -103,11 +118,17 @@ async function exchangeAuthorizationCode(code, env) {
     return { ok: false, error };
   }
 
-  const payload = await response.json();
+  let payload;
+  try {
+    payload = await response.json();
+  } catch {
+    return { ok: false, error: "Apple returned non-JSON token response" };
+  }
   return {
     ok: true,
     refreshToken: payload.refresh_token,
     accessToken: payload.access_token,
+    idToken: payload.id_token,
   };
 }
 
@@ -167,6 +188,7 @@ async function createClientSecret(env) {
 
 async function importPrivateKey(pem) {
   const cleaned = pem
+    .replace(/\\n/g, "\n")
     .replace(/-----BEGIN PRIVATE KEY-----/g, "")
     .replace(/-----END PRIVATE KEY-----/g, "")
     .replace(/\s+/g, "");
@@ -226,6 +248,28 @@ async function safeReadText(response) {
     return await response.text();
   } catch {
     return "";
+  }
+}
+
+function validateEnv(env) {
+  const required = ["APPLE_CLIENT_ID", "APPLE_TEAM_ID", "APPLE_KEY_ID", "APPLE_PRIVATE_KEY", "APPLE_TOKEN_KV"];
+  for (const name of required) {
+    if (!env || !env[name]) {
+      return name;
+    }
+  }
+  return null;
+}
+
+export function decodeJwtPayload(jwt) {
+  try {
+    const parts = String(jwt).split(".");
+    if (parts.length < 2) return null;
+    const base64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = base64.padEnd(base64.length + ((4 - (base64.length % 4)) % 4), "=");
+    return JSON.parse(atob(padded));
+  } catch {
+    return null;
   }
 }
 

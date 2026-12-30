@@ -46,8 +46,10 @@ enum AppPalette {
     static let warning  = Color(hex: "#F5A623")
     /// XP/포인트 — 골드
     static let gold     = Color(hex: "#F5C842")
-    /// 문법 — 진한 갈색
+    /// 문법 — 진한 갈색 (라이트 모드)
     static let grammarBrown = Color(hex: "#6B4226")
+    /// 문법 — 다크 모드 고대비 밝은 갈색
+    static let grammarBrownDark = Color(hex: "#D4A373")
 }
 
 // MARK: - Semantic Color Tokens (시맨틱 토큰)
@@ -109,6 +111,11 @@ struct AppColor {
     static let xp       = AppPalette.gold
     /// 경고 색상
     static let caution  = AppPalette.warning
+
+    /// 문법 강조 색상 (라이트/다크 자동 대응)
+    static func grammarAccent(scheme: ColorScheme) -> Color {
+        scheme == .dark ? AppPalette.grammarBrownDark : AppPalette.grammarBrown
+    }
 }
 
 // MARK: - Color Asset Fallback Extension
@@ -296,23 +303,19 @@ private struct GlassCardBackground: View {
 
 // MARK: - Liquid Press Effect (물방울 터치 효과)
 
-/// 터치 시 눌린 부분이 물방울처럼 살짝 축소되었다가 원래 크기로 돌아오는 효과.
+/// 터치 시 버튼 스타일로 부드러운 축소 효과 제공 (ScrollView/Button 터치 가로채기 방지)
 private struct LiquidPressModifier: ViewModifier {
-    @State private var isPressed = false
-
     func body(content: Content) -> some View {
         content
-            .scaleEffect(isPressed ? 0.96 : 1.0)
-            .brightness(isPressed ? 0.02 : 0)
-            .animation(.spring(response: 0.3, dampingFraction: 0.5, blendDuration: 0), value: isPressed)
-            .onLongPressGesture(
-                minimumDuration: 0,
-                maximumDistance: 10,
-                pressing: { pressing in
-                    isPressed = pressing
-                },
-                perform: {}
-            )
+    }
+}
+
+struct LiquidPressButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.96 : 1.0)
+            .brightness(configuration.isPressed ? 0.02 : 0)
+            .animation(.spring(response: 0.25, dampingFraction: 0.6), value: configuration.isPressed)
     }
 }
 

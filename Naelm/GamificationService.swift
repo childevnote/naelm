@@ -70,7 +70,7 @@ final class GamificationService {
         }
         let xpNeeded = currentLevel * 100
         let xpInLevel = xp - xpForCurrentLevel
-        return min(1.0, Double(xpInLevel) / Double(xpNeeded))
+        return min(1.0, max(0.0, Double(xpInLevel) / Double(xpNeeded)))
     }
 
     /// 다음 레벨까지 남은 XP
@@ -85,9 +85,38 @@ final class GamificationService {
 
     // MARK: - 스트릭 계산
 
+    /// 날짜별 목표 달성 맵에서 연속 학습 일수를 계산합니다. (Pure Function)
+    static func calculateStreak(
+        goalMetByDay: [Date: Bool],
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> Int {
+        let today = calendar.startOfDay(for: now)
+        var streak = 0
+        var checkDay: Date
+
+        if goalMetByDay[today] == true {
+            checkDay = today
+        } else {
+            // 오늘 아직 목표를 달성하지 않았더라도 어제까지 달성한 스트릭은 유지
+            guard let yesterday = calendar.date(byAdding: .day, value: -1, to: today) else {
+                return 0
+            }
+            checkDay = yesterday
+        }
+
+        while goalMetByDay[checkDay] == true {
+            streak += 1
+            guard let prev = calendar.date(byAdding: .day, value: -1, to: checkDay) else { break }
+            checkDay = prev
+        }
+        return streak
+    }
+
     static func currentStreak(
         userID: String,
-        context: ModelContext
+        context: ModelContext,
+        now: Date = Date()
     ) -> Int {
         var descriptor = FetchDescriptor<UserActivity>(
             predicate: #Predicate<UserActivity> { $0.userID == userID },
@@ -99,32 +128,14 @@ final class GamificationService {
             let activities = try context.fetch(descriptor)
             guard !activities.isEmpty else { return 0 }
 
-            var streak = 0
             let calendar = Calendar.current
-            var expectedDate = calendar.startOfDay(for: Date())
-
+            var goalMetByDay: [Date: Bool] = [:]
             for activity in activities {
-                let activityDay = calendar.startOfDay(for: activity.activityDate)
-
-                if activityDay == expectedDate {
-                    if activity.dailyGoalMet {
-                        streak += 1
-                        guard let prev = calendar.date(byAdding: .day, value: -1, to: expectedDate) else { break }
-                        expectedDate = prev
-                    } else {
-                        if activityDay == calendar.startOfDay(for: Date()) {
-                            guard let prev = calendar.date(byAdding: .day, value: -1, to: expectedDate) else { break }
-                            expectedDate = prev
-                            continue
-                        }
-                        break
-                    }
-                } else if activityDay < expectedDate {
-                    break
-                }
+                let day = calendar.startOfDay(for: activity.activityDate)
+                goalMetByDay[day] = (goalMetByDay[day] ?? false) || activity.dailyGoalMet
             }
 
-            return streak
+            return calculateStreak(goalMetByDay: goalMetByDay, now: now, calendar: calendar)
         } catch {
             AppLogger.session.error("Failed to calculate streak: \(error)")
             return 0
@@ -168,7 +179,9 @@ final class GamificationService {
         context: ModelContext
     ) -> UserActivity? {
         let today = Calendar.current.startOfDay(for: Date())
-        let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: today)!
+        guard let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: today) else {
+            return nil
+        }
 
         let predicate = #Predicate<UserActivity> {
             $0.userID == userID &&
@@ -220,14 +233,14 @@ final class GamificationService {
         )
 
         return dates.map { date in
-            if let activity = activityByDate[date]?.first {
+            if let dayActivities = activityByDate[date], !dayActivities.isEmpty {
                 return DailySummary(
                     date: date,
-                    xpEarned: activity.xpEarned,
-                    wordsStudied: activity.wordsStudied,
-                    grammarStudied: activity.grammarStudied,
-                    goalMet: activity.dailyGoalMet,
-                    studyDurationSeconds: activity.studyDurationSeconds
+                    xpEarned: dayActivities.reduce(0) { $0 + $1.xpEarned },
+                    wordsStudied: dayActivities.reduce(0) { $0 + $1.wordsStudied },
+                    grammarStudied: dayActivities.reduce(0) { $0 + $1.grammarStudied },
+                    goalMet: dayActivities.contains(where: \.dailyGoalMet),
+                    studyDurationSeconds: dayActivities.reduce(0) { $0 + $1.studyDurationSeconds }
                 )
             } else {
                 return DailySummary(

@@ -68,15 +68,36 @@ private struct GrammarDTO: Decodable {
 @MainActor
 final class DataLoader {
 
+    /// 번들 시드 데이터의 최신 스키마 버전 (Grammar.json / Vocabulary.json 수정 시 함께 상향)
+    static let currentSeedVersion = 8
+    private static let seedVersionKey = "naelm.seed.dataVersion"
+
     // MARK: - Public API
 
     /// 모든 시드 데이터를 로드합니다. 성공 여부를 반환합니다.
     @discardableResult
-    static func seedAllIfNeeded(context: ModelContext) -> Bool {
+    static func seedAllIfNeeded(context: ModelContext, forceCheck: Bool = false) -> Bool {
+        if !forceCheck,
+           UserDefaults.standard.integer(forKey: seedVersionKey) >= currentSeedVersion,
+           let vocabCount = try? context.fetchCount(FetchDescriptor<Vocabulary>()),
+           let grammarCount = try? context.fetchCount(FetchDescriptor<Grammar>()),
+           vocabCount > 0, grammarCount > 0 {
+            AppLogger.data.debug("Seed data already at version \(currentSeedVersion) — skipping JSON decode")
+            return true
+        }
+
         let vocabOK = seedVocabularyIfNeeded(context: context)
         let grammarOK = seedGrammarIfNeeded(context: context)
-        try? context.save()
-        return vocabOK && grammarOK
+        guard vocabOK && grammarOK else { return false }
+
+        do {
+            try context.save()
+            UserDefaults.standard.set(currentSeedVersion, forKey: seedVersionKey)
+            return true
+        } catch {
+            AppLogger.data.error("Failed to save seeded data: \(error)")
+            return false
+        }
     }
 
     // MARK: - Vocabulary 시딩
@@ -104,11 +125,30 @@ final class DataLoader {
             return false
         }
 
-        let existingIDs = fetchExistingVocabularyIDs(context: context)
+        guard let existingMap = fetchExistingVocabularyMap(context: context) else {
+            return false
+        }
 
         var insertedCount = 0
+        var updatedCount = 0
         for dto in dtos {
-            guard !existingIDs.contains(dto.wordID) else { continue }
+            let incomingVersion = dto.dataVersion ?? 1
+            if let existing = existingMap[dto.wordID] {
+                if incomingVersion > existing.dataVersion {
+                    existing.english = dto.english
+                    existing.korean = dto.korean ?? ""
+                    existing.pronunciation = dto.pronunciation ?? ""
+                    existing.partOfSpeech = dto.partOfSpeech ?? ""
+                    existing.frequencyLevel = dto.frequencyLevel ?? 1
+                    existing.exampleSentence = dto.exampleSentence ?? ""
+                    existing.exampleTranslation = dto.exampleTranslation ?? ""
+                    existing.category = dto.category ?? ""
+                    existing.synonyms = dto.synonyms ?? ""
+                    existing.dataVersion = incomingVersion
+                    updatedCount += 1
+                }
+                continue
+            }
 
             let vocab = Vocabulary(
                 wordID: dto.wordID,
@@ -122,7 +162,7 @@ final class DataLoader {
                 exampleTranslation: dto.exampleTranslation ?? "",
                 category: dto.category ?? "",
                 synonyms: dto.synonyms ?? "",
-                dataVersion: dto.dataVersion ?? 1
+                dataVersion: incomingVersion
             )
             context.insert(vocab)
 
@@ -146,8 +186,8 @@ final class DataLoader {
             insertedCount += 1
         }
 
-        if insertedCount > 0 {
-            AppLogger.data.info("Inserted \(insertedCount) new vocabulary items")
+        if insertedCount > 0 || updatedCount > 0 {
+            AppLogger.data.info("Vocabulary sync: inserted \(insertedCount), updated \(updatedCount)")
         } else {
             AppLogger.data.debug("Vocabulary data already up to date")
         }
@@ -179,11 +219,32 @@ final class DataLoader {
             return false
         }
 
-        let existingIDs = fetchExistingGrammarIDs(context: context)
+        guard let existingMap = fetchExistingGrammarMap(context: context) else {
+            return false
+        }
 
         var insertedCount = 0
+        var updatedCount = 0
         for dto in dtos {
-            guard !existingIDs.contains(dto.grammarID) else { continue }
+            let incomingVersion = dto.dataVersion ?? 1
+            if let existing = existingMap[dto.grammarID] {
+                if incomingVersion > existing.dataVersion {
+                    existing.title = dto.title
+                    existing.explanation = dto.explanation
+                    existing.toeicPart = dto.toeicPart ?? ""
+                    existing.difficultyLevel = dto.difficultyLevel ?? 1
+                    existing.correctExample = dto.correctExample ?? ""
+                    existing.incorrectExample = dto.incorrectExample ?? ""
+                    existing.tip = dto.tip ?? ""
+                    existing.category = dto.category ?? ""
+                    existing.blankTarget = dto.blankTarget ?? ""
+                    existing.distractors = dto.distractors ?? ""
+                    existing.quizType = dto.quizType ?? "grammar"
+                    existing.dataVersion = incomingVersion
+                    updatedCount += 1
+                }
+                continue
+            }
 
             let grammar = Grammar(
                 grammarID: dto.grammarID,
@@ -198,14 +259,14 @@ final class DataLoader {
                 blankTarget: dto.blankTarget ?? "",
                 distractors: dto.distractors ?? "",
                 quizType: dto.quizType ?? "grammar",
-                dataVersion: dto.dataVersion ?? 1
+                dataVersion: incomingVersion
             )
             context.insert(grammar)
             insertedCount += 1
         }
 
-        if insertedCount > 0 {
-            AppLogger.data.info("Inserted \(insertedCount) new grammar items")
+        if insertedCount > 0 || updatedCount > 0 {
+            AppLogger.data.info("Grammar sync: inserted \(insertedCount), updated \(updatedCount)")
         } else {
             AppLogger.data.debug("Grammar data already up to date")
         }
@@ -214,27 +275,23 @@ final class DataLoader {
 
     // MARK: - Private Helpers
 
-    private static func fetchExistingVocabularyIDs(context: ModelContext) -> Set<String> {
-        var descriptor = FetchDescriptor<Vocabulary>()
-        descriptor.propertiesToFetch = [\Vocabulary.wordID]
+    private static func fetchExistingVocabularyMap(context: ModelContext) -> [String: Vocabulary]? {
         do {
-            let existing = try context.fetch(descriptor)
-            return Set(existing.map(\.wordID))
+            let existing = try context.fetch(FetchDescriptor<Vocabulary>())
+            return Dictionary(existing.map { ($0.wordID, $0) }, uniquingKeysWith: { first, _ in first })
         } catch {
-            AppLogger.data.warning("Failed to fetch existing vocabulary: \(error)")
-            return []
+            AppLogger.data.error("Failed to fetch existing vocabulary: \(error)")
+            return nil
         }
     }
 
-    private static func fetchExistingGrammarIDs(context: ModelContext) -> Set<String> {
-        var descriptor = FetchDescriptor<Grammar>()
-        descriptor.propertiesToFetch = [\Grammar.grammarID]
+    private static func fetchExistingGrammarMap(context: ModelContext) -> [String: Grammar]? {
         do {
-            let existing = try context.fetch(descriptor)
-            return Set(existing.map(\.grammarID))
+            let existing = try context.fetch(FetchDescriptor<Grammar>())
+            return Dictionary(existing.map { ($0.grammarID, $0) }, uniquingKeysWith: { first, _ in first })
         } catch {
-            AppLogger.data.warning("Failed to fetch existing grammar: \(error)")
-            return []
+            AppLogger.data.error("Failed to fetch existing grammar: \(error)")
+            return nil
         }
     }
 }

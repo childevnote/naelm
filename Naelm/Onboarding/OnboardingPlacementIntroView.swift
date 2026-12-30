@@ -14,7 +14,7 @@ struct OnboardingPlacementIntroView: View {
             Spacer()
             Image(systemName: "pencil.and.list.clipboard")
                 .font(.system(size: 64))
-                .foregroundStyle(BrandTheme.accent)
+                .foregroundStyle(AppColor.primary)
 
             Text("간단한 수준 파악 테스트")
                 .font(.pretendardBold(22))
@@ -30,11 +30,11 @@ struct OnboardingPlacementIntroView: View {
                     onStartTest()
                 } label: {
                     Text("테스트 시작")
-                        .font(.headline).frame(maxWidth: 280)
+                        .font(.pretendardSemiBold(17)).frame(maxWidth: 280)
                         .padding(.vertical, 14)
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(BrandTheme.accent)
+                .tint(AppPalette.forest)
 
                 Button {
                     onSkip()

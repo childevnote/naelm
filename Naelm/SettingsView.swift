@@ -16,18 +16,36 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
 
     @AppStorage("appearanceMode") private var appearanceMode: Int = 0
+    @AppStorage(NotificationService.dailyReminderEnabledKey) private var dailyReminderEnabled: Bool = true
     @State private var showFeedback: Bool = false
     @State private var showResetAlert: Bool = false
+    @State private var showLogoutAlert: Bool = false
     @State private var showWithdrawAlert: Bool = false
     @State private var showWithdrawConfirmation: Bool = false
+    @State private var showRevokeFailureAlert: Bool = false
     @State private var showNicknameEdit: Bool = false
     @State private var isWithdrawing: Bool = false
+    @State private var isSigningIn: Bool = false
+    @State private var signInError: String? = nil
     @State private var profile: UserProfile? = nil
     @State private var lastICloudBackupDate: Date? = nil
     @State private var isSavingToICloud: Bool = false
     @State private var isRestoringFromICloud: Bool = false
     @State private var showRestoreAlert: Bool = false
     @State private var backupMessage: String? = nil
+
+    private var isGuestUser: Bool {
+        authManager.userID?.hasPrefix("guest_") == true
+    }
+
+    private var appVersionText: String {
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String
+        if let build {
+            return "버전 \(version) (\(build))"
+        }
+        return "버전 \(version)"
+    }
 
     // 닉네임 변경 가능 여부 (한 달 1회)
     private var canChangeNickname: Bool {
@@ -46,19 +64,42 @@ struct SettingsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     
-                    // 화면 모드
+                    // 화면 모드 & 알림
                     settingsCard {
-                        HStack {
-                            Label("화면 모드", systemImage: "circle.lefthalf.filled")
-                                .font(.subheadline)
-                            Spacer()
-                            Picker("", selection: $appearanceMode) {
-                                Text("시스템").tag(0)
-                                Text("라이트").tag(1)
-                                Text("다크").tag(2)
+                        VStack(spacing: 12) {
+                            HStack {
+                                Label("화면 모드", systemImage: "circle.lefthalf.filled")
+                                    .font(.subheadline)
+                                Spacer()
+                                Picker("", selection: $appearanceMode) {
+                                    Text("시스템").tag(0)
+                                    Text("라이트").tag(1)
+                                    Text("다크").tag(2)
+                                }
+                                .pickerStyle(.segmented)
+                                .frame(width: 200)
                             }
-                            .pickerStyle(.segmented)
-                            .frame(width: 200)
+
+                            Divider()
+
+                            Toggle(isOn: $dailyReminderEnabled) {
+                                Label("일일 학습 알림", systemImage: "bell")
+                                    .font(.subheadline)
+                            }
+                            .tint(AppPalette.leaf)
+                            .onChange(of: dailyReminderEnabled) { _, enabled in
+                                if !enabled {
+                                    NotificationService.shared.cancelDailyReminder()
+                                } else {
+                                    Task {
+                                        await NotificationService.shared.requestPermissionIfNeeded()
+                                        await NotificationService.shared.scheduleDailyReminderIfNeeded(
+                                            vocabCompleted: false,
+                                            grammarCompleted: false
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -110,49 +151,57 @@ struct SettingsView: View {
                                 Label("iCloud 저장", systemImage: "icloud")
                                     .font(.subheadline)
                                 Spacer()
-                                Text(lastBackupText)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                if !isGuestUser {
+                                    Text(lastBackupText)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
                             }
 
-                            HStack(spacing: 10) {
-                                Button {
-                                    saveProgressToICloud()
-                                } label: {
-                                    if isSavingToICloud {
-                                        ProgressView().tint(AppPalette.forest)
-                                    } else {
-                                        Text("지금 저장")
-                                            .font(.pretendardSemiBold(13))
-                                            .foregroundStyle(.white)
-                                            .padding(.horizontal, 12)
-                                            .padding(.vertical, 8)
-                                            .background(Capsule().fill(AppPalette.forest))
-                                    }
-                                }
-                                .disabled(isSavingToICloud || isRestoringFromICloud)
-
-                                Button {
-                                    showRestoreAlert = true
-                                } label: {
-                                    if isRestoringFromICloud {
-                                        ProgressView().tint(.secondary)
-                                    } else {
-                                        Text("불러오기")
-                                            .font(.pretendardMedium(13))
-                                            .foregroundStyle(.secondary)
-                                            .padding(.horizontal, 12)
-                                            .padding(.vertical, 8)
-                                            .background(Capsule().fill(Color(.tertiarySystemFill)))
-                                    }
-                                }
-                                .disabled(isSavingToICloud || isRestoringFromICloud)
-                            }
-
-                            if let backupMessage {
-                                Text(backupMessage)
+                            if isGuestUser {
+                                Text("Sign in with Apple 로그인 후 iCloud 저장/불러오기를 이용할 수 있어요.")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
+                            } else {
+                                HStack(spacing: 10) {
+                                    Button {
+                                        saveProgressToICloud()
+                                    } label: {
+                                        if isSavingToICloud {
+                                            ProgressView().tint(AppColor.primary)
+                                        } else {
+                                            Text("지금 저장")
+                                                .font(.pretendardSemiBold(13))
+                                                .foregroundStyle(.white)
+                                                .padding(.horizontal, 12)
+                                                .padding(.vertical, 8)
+                                                .background(Capsule().fill(AppPalette.forest))
+                                        }
+                                    }
+                                    .disabled(isSavingToICloud || isRestoringFromICloud)
+
+                                    Button {
+                                        showRestoreAlert = true
+                                    } label: {
+                                        if isRestoringFromICloud {
+                                            ProgressView().tint(.secondary)
+                                        } else {
+                                            Text("불러오기")
+                                                .font(.pretendardMedium(13))
+                                                .foregroundStyle(.secondary)
+                                                .padding(.horizontal, 12)
+                                                .padding(.vertical, 8)
+                                                .background(Capsule().fill(Color(.tertiarySystemFill)))
+                                        }
+                                    }
+                                    .disabled(isSavingToICloud || isRestoringFromICloud)
+                                }
+
+                                if let backupMessage {
+                                    Text(backupMessage)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
                             }
                         }
                     }
@@ -160,28 +209,47 @@ struct SettingsView: View {
                     // 계정
                     settingsCard {
                         VStack(spacing: 0) {
-                            if authManager.userID?.hasPrefix("guest_") == true {
+                            if isGuestUser {
                                 VStack(alignment: .leading, spacing: 8) {
                                     Text("게스트 데이터는 Apple 로그인 후에도 그대로 유지돼요")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                     SignInWithAppleButton(.signIn) { request in
+                                        isSigningIn = true
+                                        signInError = nil
                                         request.requestedScopes = [.fullName, .email]
                                     } onCompletion: { result in
                                         Task { @MainActor in
+                                            isSigningIn = false
                                             switch result {
                                             case .success(let authorization):
                                                 authManager.handleSignInSuccess(authorization: authorization)
                                             case .failure(let error):
-                                                authManager.handleSignInError(error)
+                                                let nsError = error as NSError
+                                                if nsError.domain == ASAuthorizationError.errorDomain,
+                                                   (nsError.code == ASAuthorizationError.canceled.rawValue ||
+                                                    nsError.code == ASAuthorizationError.notInteractive.rawValue) {
+                                                    signInError = nil
+                                                } else {
+                                                    signInError = "로그인 중 문제가 발생했어요. 잠시 후 다시 시도해주세요."
+                                                    authManager.handleSignInError(error)
+                                                }
                                             }
                                         }
                                     }
                                     .signInWithAppleButtonStyle(colorScheme == .dark ? .white : .black)
                                     .frame(height: 44)
                                     .clipShape(RoundedRectangle(cornerRadius: 10))
+                                    .disabled(isSigningIn)
+
+                                    if let signInError {
+                                        Text(signInError)
+                                            .font(.caption)
+                                            .foregroundStyle(AppPalette.error)
+                                    }
                                 }
-                                .padding(.vertical, 4)
+                                .padding(.top, 4)
+                                .padding(.bottom, 10)
 
                                 Divider()
                             }
@@ -194,34 +262,34 @@ struct SettingsView: View {
                                 }.font(.subheadline)
                             }
                             .buttonStyle(.plain)
-                            .padding(.vertical, 4)
+                            .padding(.vertical, 10)
 
                             Divider()
 
                             Button { showWithdrawAlert = true } label: {
                                 HStack {
                                     Label("회원 탈퇴", systemImage: "person.crop.circle.badge.minus")
-                                        .foregroundStyle(.red)
+                                        .foregroundStyle(AppPalette.error)
                                     Spacer()
                                     if isWithdrawing {
-                                        ProgressView().tint(.red)
+                                        ProgressView().tint(AppPalette.error)
                                     } else {
                                         Image(systemName: "chevron.right").foregroundStyle(.tertiary)
                                     }
                                 }.font(.subheadline)
                             }
                             .buttonStyle(.plain)
-                            .padding(.vertical, 4)
+                            .padding(.vertical, 10)
                             .disabled(isWithdrawing)
 
                             Divider()
 
                             Button("로그아웃", role: .destructive) {
-                                authManager.signOut()
+                                showLogoutAlert = true
                             }
                             .font(.subheadline)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.vertical, 4)
+                            .padding(.vertical, 10)
                         }
                     }
 
@@ -242,8 +310,8 @@ struct SettingsView: View {
                                 Divider()
                             }
 
-                            Text("버전 1.0.0")
-                                .font(.caption2)
+                            Text(appVersionText)
+                                .font(.pretendard(11))
                                 .foregroundStyle(.tertiary)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.vertical, 4)
@@ -283,6 +351,15 @@ struct SettingsView: View {
             } message: {
                 Text("모든 학습 데이터가 삭제되고 처음 상태로 돌아갑니다.")
             }
+            .alert("로그아웃", isPresented: $showLogoutAlert) {
+                Button("로그아웃", role: .destructive) {
+                    authManager.signOut()
+                    dismiss()
+                }
+                Button("취소", role: .cancel) {}
+            } message: {
+                Text("로그아웃하시겠어요?")
+            }
             .alert("회원 탈퇴", isPresented: $showWithdrawAlert) {
                 Button("계속", role: .destructive) { showWithdrawConfirmation = true }
                 Button("취소", role: .cancel) {}
@@ -294,6 +371,11 @@ struct SettingsView: View {
                 Button("취소", role: .cancel) {}
             } message: {
                 Text("마지막 확인입니다. 탈퇴 후에는 데이터를 복구할 수 없습니다.")
+            }
+            .alert("Apple ID 연결 해제 안내", isPresented: $showRevokeFailureAlert) {
+                Button("확인") { dismiss() }
+            } message: {
+                Text("로컬 및 iCloud 데이터는 삭제되었지만 Apple 서버 토큰 철회에 실패했어요. iOS 설정 → Apple ID → Apple로 로그인에서 Naelm 연결을 직접 해제해 주세요.")
             }
             .alert("iCloud 백업 불러오기", isPresented: $showRestoreAlert) {
                 Button("불러오기", role: .destructive) { restoreProgressFromICloud() }
@@ -310,24 +392,7 @@ struct SettingsView: View {
         content()
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                ZStack {
-                    RoundedRectangle(cornerRadius: 24).fill(.ultraThinMaterial)
-                    RoundedRectangle(cornerRadius: 24).fill(
-                        LinearGradient(
-                            colors: [AppPalette.forest.opacity(0.06), AppPalette.leaf.opacity(0.03), Color.clear],
-                            startPoint: .topLeading, endPoint: .bottomTrailing
-                        )
-                    )
-                    RoundedRectangle(cornerRadius: 24).stroke(
-                        LinearGradient(
-                            colors: [AppPalette.leaf.opacity(0.4), AppPalette.forest.opacity(0.15), AppPalette.leaf.opacity(0.2)],
-                            startPoint: .topLeading, endPoint: .bottomTrailing
-                        ),
-                        lineWidth: 1
-                    )
-                }
-            )
+            .glassCard(cornerRadius: 24, scheme: colorScheme)
     }
 
     // MARK: - Actions
@@ -336,16 +401,21 @@ struct SettingsView: View {
         guard authManager.userID != nil else { return }
         let vm = MyPageViewModel(modelContext: modelContext, authManager: authManager)
         vm.resetOnboarding()
+        dismiss()
     }
 
     private func performWithdraw() {
         isWithdrawing = true
         let vm = MyPageViewModel(modelContext: modelContext, authManager: authManager)
         Task {
-            await vm.deleteAccount()
+            let revokeSucceeded = await vm.deleteAccount()
             await MainActor.run {
                 isWithdrawing = false
-                dismiss()
+                if revokeSucceeded {
+                    dismiss()
+                } else {
+                    showRevokeFailureAlert = true
+                }
             }
         }
     }
@@ -365,22 +435,13 @@ struct SettingsView: View {
 
         targetProfile.nickname = newNickname
         targetProfile.nicknameChangedAt = Date()
+        targetProfile.hasExplicitlySetNickname = true
         try? modelContext.save()
         profile = targetProfile
 
-        // CloudKit 동기화
-        guard !uid.hasPrefix("guest_") else { return }
-        Task {
-            try? await FriendService.shared.upsertPublicProfile(
-                userID: uid,
-                nickname: newNickname,
-                monthlyXP: 0,
-                totalXP: 0,
-                streak: 0,
-                estimatedLevel: targetProfile.estimatedLevel,
-                targetScore: targetProfile.targetScore
-            )
-        }
+        // 실제 XP/스트릭을 유지하며 CloudKit 동기화
+        guard !uid.hasPrefix("guest_"), !uid.hasPrefix("dev_user_") else { return }
+        FriendSyncService.shared.syncPublicProfileIfNeeded(userID: uid, context: modelContext)
     }
 
     private func loadProfile() {
@@ -401,7 +462,7 @@ struct SettingsView: View {
     }
 
     private func refreshICloudBackupDate() async {
-        guard let uid = authManager.userID else {
+        guard let uid = authManager.userID, !uid.hasPrefix("guest_") else {
             await MainActor.run { lastICloudBackupDate = nil }
             return
         }
@@ -412,7 +473,7 @@ struct SettingsView: View {
     }
 
     private func saveProgressToICloud() {
-        guard let uid = authManager.userID else { return }
+        guard let uid = authManager.userID, !uid.hasPrefix("guest_") else { return }
         isSavingToICloud = true
         backupMessage = nil
         Task {
@@ -421,6 +482,11 @@ struct SettingsView: View {
                 await MainActor.run {
                     lastICloudBackupDate = savedAt
                     backupMessage = "iCloud에 진행상황을 저장했어요."
+                    isSavingToICloud = false
+                }
+            } catch let backupError as ICloudProgressBackupError {
+                await MainActor.run {
+                    backupMessage = backupError.localizedDescription
                     isSavingToICloud = false
                 }
             } catch {
@@ -433,7 +499,7 @@ struct SettingsView: View {
     }
 
     private func restoreProgressFromICloud() {
-        guard let uid = authManager.userID else { return }
+        guard let uid = authManager.userID, !uid.hasPrefix("guest_") else { return }
         isRestoringFromICloud = true
         backupMessage = nil
 
@@ -478,16 +544,15 @@ private struct NicknameChangeView: View {
     }
 
     private var isValid: Bool {
-        let t = nickname.trimmingCharacters(in: .whitespaces)
-        return t.count >= 2 && t.count <= 10 && !t.contains(" ")
+        let t = nickname.trimmingCharacters(in: .whitespacesAndNewlines)
+        return t.count >= 2 && t.count <= 10 && !t.contains(where: \.isWhitespace)
     }
 
     private var isSameAsCurrent: Bool {
-        nickname.trimmingCharacters(in: .whitespaces) == currentNickname
+        nickname.trimmingCharacters(in: .whitespacesAndNewlines) == currentNickname
     }
 
     private var canSave: Bool {
-        // 에러 상태에서도 저장 허용 (중복 확인 실패는 네트워크 문제일 수 있음)
         isValid && (checkState == .available || checkState == .error) && !isSameAsCurrent
     }
 
@@ -498,7 +563,7 @@ private struct NicknameChangeView: View {
 
                 Image(systemName: "person.crop.circle.badge.pencil")
                     .font(.system(size: 52))
-                    .foregroundStyle(AppPalette.forest)
+                    .foregroundStyle(AppColor.primary)
 
                 VStack(spacing: 8) {
                     Text("닉네임 변경")
@@ -523,10 +588,9 @@ private struct NicknameChangeView: View {
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
                         .onChange(of: nickname) { _, newValue in
-                            // 공백 제거, 10자 제한
-                            var cleaned = newValue.replacingOccurrences(of: " ", with: "")
-                            if cleaned.count > 10 { cleaned = String(cleaned.prefix(10)) }
-                            if cleaned != newValue { nickname = cleaned }
+                            let filtered = newValue.filter { !$0.isWhitespace }
+                            let capped = String(filtered.prefix(10))
+                            if capped != newValue { nickname = capped }
                             scheduleCheck()
                         }
 
@@ -546,14 +610,14 @@ private struct NicknameChangeView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("취소") { dismiss() }
-                        .foregroundStyle(AppPalette.forest)
+                        .foregroundStyle(AppColor.primary)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("저장") {
-                        onSave(nickname.trimmingCharacters(in: .whitespaces))
+                        onSave(nickname.trimmingCharacters(in: .whitespacesAndNewlines))
                     }
                     .font(.pretendardSemiBold(16))
-                    .foregroundStyle(canSave ? AppPalette.forest : AppPalette.forest.opacity(0.3))
+                    .foregroundStyle(canSave ? AppColor.primary : AppColor.primary.opacity(0.35))
                     .disabled(!canSave)
                 }
             }
@@ -562,8 +626,8 @@ private struct NicknameChangeView: View {
 
     private var strokeColor: Color {
         switch checkState {
-        case .available: return AppPalette.forest
-        case .unavailable: return .red
+        case .available: return AppColor.primary
+        case .unavailable: return AppPalette.error
         default: return .clear
         }
     }
@@ -583,19 +647,19 @@ private struct NicknameChangeView: View {
                 Text("현재 닉네임과 동일해요").font(.caption).foregroundStyle(.secondary)
             } else {
                 HStack(spacing: 4) {
-                    Image(systemName: "checkmark.circle.fill").foregroundStyle(AppPalette.forest)
-                    Text("사용 가능한 닉네임이에요").font(.caption).foregroundStyle(AppPalette.forest)
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(AppColor.primary)
+                    Text("사용 가능한 닉네임이에요").font(.caption).foregroundStyle(AppColor.primary)
                 }
             }
         case .unavailable:
             HStack(spacing: 4) {
-                Image(systemName: "xmark.circle.fill").foregroundStyle(.red)
-                Text("이미 사용 중인 닉네임이에요").font(.caption).foregroundStyle(.red)
+                Image(systemName: "xmark.circle.fill").foregroundStyle(AppPalette.error)
+                Text("이미 사용 중인 닉네임이에요").font(.caption).foregroundStyle(AppPalette.error)
             }
         case .error:
             HStack(spacing: 4) {
-                Image(systemName: "wifi.exclamationmark").foregroundStyle(.orange)
-                Text("중복 확인 불가 (저장은 가능해요)").font(.caption).foregroundStyle(.orange)
+                Image(systemName: "wifi.exclamationmark").foregroundStyle(AppPalette.warning)
+                Text("중복 확인 불가 (저장은 가능해요)").font(.caption).foregroundStyle(AppPalette.warning)
             }
         }
     }
@@ -607,15 +671,18 @@ private struct NicknameChangeView: View {
             checkState = .idle
             return
         }
+        if isSameAsCurrent {
+            checkState = .available
+            return
+        }
         checkState = .checking
-        let trimmed = nickname.trimmingCharacters(in: .whitespaces)
+        let trimmed = nickname.trimmingCharacters(in: .whitespacesAndNewlines)
         let myPublicID = FriendService.publicID(from: userID)
         checkTask = Task {
             try? await Task.sleep(for: .milliseconds(600))
             guard !Task.isCancelled else { return }
 
-            // 게스트는 CloudKit 체크 없이 바로 통과
-            if userID.hasPrefix("guest_") {
+            if userID.hasPrefix("guest_") || userID.hasPrefix("dev_user_") {
                 checkState = .available
                 return
             }
@@ -631,5 +698,6 @@ private struct NicknameChangeView: View {
 }
 
 #Preview {
-    SettingsView()
+    @Previewable @State var auth = AuthenticationManager()
+    SettingsView().environment(auth)
 }

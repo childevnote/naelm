@@ -33,7 +33,7 @@ struct FlowLayout: Layout {
         var maxX: CGFloat = 0
 
         for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
+            let size = subview.sizeThatFits(ProposedViewSize(width: maxWidth.isFinite ? maxWidth : nil, height: nil))
 
             if x + size.width > maxWidth && x > 0 {
                 x = 0
@@ -43,8 +43,8 @@ struct FlowLayout: Layout {
 
             positions.append(CGPoint(x: x, y: y))
             lineHeight = max(lineHeight, size.height)
+            maxX = max(maxX, x + size.width)
             x += size.width + spacing
-            maxX = max(maxX, x)
         }
 
         return (positions, CGSize(width: maxX, height: y + lineHeight))

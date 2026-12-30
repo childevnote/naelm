@@ -41,7 +41,22 @@ final class ICloudProgressBackupService {
     func fetchLastBackupDate(userID: String) async -> Date? {
         let recordID = CKRecord.ID(recordName: recordName(userID: userID))
         guard let record = try? await privateDB.record(for: recordID) else { return nil }
-        return record[Field.updatedAt] as? Date
+        return (record[Field.updatedAt] as? Date) ?? record.modificationDate
+    }
+
+    func deleteBackup(userID: String) async throws {
+        let status = try await CKContainer.default().accountStatus()
+        guard status == .available else { return }
+        let recordID = CKRecord.ID(recordName: recordName(userID: userID))
+        do {
+            try await privateDB.deleteRecord(withID: recordID)
+            AppLogger.data.info("[iCloud Backup] Private DB 백업 삭제 완료")
+        } catch let ckError as CKError where ckError.code == .unknownItem {
+            // 백업이 없는 경우 정상 처리
+        } catch let ckError as CKError {
+            AppLogger.data.error("[iCloud Backup] 삭제 실패: \(ckError.code.rawValue, privacy: .public)")
+            throw ICloudProgressBackupError.cloudError(ckError)
+        }
     }
 
     func backupProgress(userID: String, context: ModelContext) async throws -> Date {
@@ -67,7 +82,9 @@ final class ICloudProgressBackupService {
             throw ICloudProgressBackupError.cloudError(ckError)
         }
 
+        let now = Date()
         record[Field.payload] = payloadData as CKRecordValue
+        record[Field.updatedAt] = now as CKRecordValue
         let savedRecord: CKRecord
         do {
             savedRecord = try await privateDB.save(record)
@@ -75,7 +92,7 @@ final class ICloudProgressBackupService {
             AppLogger.data.error("[iCloud Backup] save 실패: \(ckError.code.rawValue, privacy: .public) \(ckError.localizedDescription, privacy: .public)")
             throw ICloudProgressBackupError.cloudError(ckError)
         }
-        return savedRecord.modificationDate ?? Date()
+        return (savedRecord[Field.updatedAt] as? Date) ?? savedRecord.modificationDate ?? now
     }
 
     func restoreProgress(userID: String, context: ModelContext) async throws -> Date {
@@ -107,7 +124,7 @@ final class ICloudProgressBackupService {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .millisecondsSince1970
         let snapshot = try decoder.decode(ProgressSnapshot.self, from: payload)
-        restore(snapshot: snapshot, userID: userID, context: context)
+        try restore(snapshot: snapshot, userID: userID, context: context)
 
         return (record[Field.updatedAt] as? Date) ?? record.modificationDate ?? Date()
     }
@@ -132,13 +149,14 @@ final class ICloudProgressBackupService {
         )
     }
 
-    private func restore(snapshot: ProgressSnapshot, userID: String, context: ModelContext) {
+    private func restore(snapshot: ProgressSnapshot, userID: String, context: ModelContext) throws {
         clearUserData(userID: userID, context: context)
 
         if let profilePayload = snapshot.profile {
             let profile = UserProfile(userID: userID)
             profile.targetScore = profilePayload.targetScore
             profile.estimatedLevel = profilePayload.estimatedLevel
+            profile.estimatedScore = profilePayload.estimatedScore ?? GamificationService.defaultScore(forLevel: profilePayload.estimatedLevel)
             profile.hasCompletedOnboarding = profilePayload.hasCompletedOnboarding
             profile.hasCompletedPlacementTest = profilePayload.hasCompletedPlacementTest
             profile.dailyVocabGoal = profilePayload.dailyVocabGoal
@@ -147,6 +165,7 @@ final class ICloudProgressBackupService {
             profile.vocabTimerSeconds = profilePayload.vocabTimerSeconds
             profile.grammarTimerSeconds = profilePayload.grammarTimerSeconds
             profile.nickname = profilePayload.nickname
+            profile.hasExplicitlySetNickname = profilePayload.hasExplicitlySetNickname ?? !profilePayload.nickname.isEmpty
             profile.nicknameChangedAt = profilePayload.nicknameChangedAt
             profile.isPublicProfileRegistered = profilePayload.isPublicProfileRegistered
             context.insert(profile)
@@ -156,11 +175,16 @@ final class ICloudProgressBackupService {
         let grammarMap = grammarMap(context: context)
 
         snapshot.learningProgresses.forEach { payload in
+            let vocab = payload.vocabularyID.flatMap { vocabMap[$0] }
+            let grammar = payload.grammarID.flatMap { grammarMap[$0] }
+            // 매칭되는 단어/문법이 없는 고아 레코드 삽입 방지
+            guard vocab != nil || grammar != nil else { return }
+
             let progress = LearningProgress(
                 userID: userID,
                 itemType: payload.itemType,
-                vocabulary: payload.vocabularyID.flatMap { vocabMap[$0] },
-                grammar: payload.grammarID.flatMap { grammarMap[$0] }
+                vocabulary: vocab,
+                grammar: grammar
             )
             progress.interval = payload.interval
             progress.repetitions = payload.repetitions
@@ -202,7 +226,7 @@ final class ICloudProgressBackupService {
             context.insert(bookmark)
         }
 
-        try? context.save()
+        try context.save()
     }
 
     private func clearUserData(userID: String, context: ModelContext) {
@@ -215,12 +239,12 @@ final class ICloudProgressBackupService {
 
     private func vocabularyMap(context: ModelContext) -> [String: Vocabulary] {
         let items = (try? context.fetch(FetchDescriptor<Vocabulary>())) ?? []
-        return Dictionary(uniqueKeysWithValues: items.map { ($0.wordID, $0) })
+        return Dictionary(items.map { ($0.wordID, $0) }, uniquingKeysWith: { first, _ in first })
     }
 
     private func grammarMap(context: ModelContext) -> [String: Grammar] {
         let items = (try? context.fetch(FetchDescriptor<Grammar>())) ?? []
-        return Dictionary(uniqueKeysWithValues: items.map { ($0.grammarID, $0) })
+        return Dictionary(items.map { ($0.grammarID, $0) }, uniquingKeysWith: { first, _ in first })
     }
 
     private func fetchItems<T: PersistentModel>(
@@ -249,9 +273,10 @@ private struct ProgressSnapshot: Codable {
     let bookmarks: [BookmarkPayload]
 }
 
-private struct ProfilePayload: Codable {
+struct ProfilePayload: Codable {
     let targetScore: Int
     let estimatedLevel: Int
+    let estimatedScore: Int?
     let hasCompletedOnboarding: Bool
     let hasCompletedPlacementTest: Bool
     let dailyVocabGoal: Int
@@ -260,12 +285,14 @@ private struct ProfilePayload: Codable {
     let vocabTimerSeconds: Int
     let grammarTimerSeconds: Int
     let nickname: String
+    let hasExplicitlySetNickname: Bool?
     let nicknameChangedAt: Date?
     let isPublicProfileRegistered: Bool
 
     init(_ profile: UserProfile) {
         targetScore = profile.targetScore
         estimatedLevel = profile.estimatedLevel
+        estimatedScore = profile.estimatedScore
         hasCompletedOnboarding = profile.hasCompletedOnboarding
         hasCompletedPlacementTest = profile.hasCompletedPlacementTest
         dailyVocabGoal = profile.dailyVocabGoal
@@ -274,6 +301,7 @@ private struct ProfilePayload: Codable {
         vocabTimerSeconds = profile.vocabTimerSeconds
         grammarTimerSeconds = profile.grammarTimerSeconds
         nickname = profile.nickname
+        hasExplicitlySetNickname = profile.hasExplicitlySetNickname
         nicknameChangedAt = profile.nicknameChangedAt
         isPublicProfileRegistered = profile.isPublicProfileRegistered
     }

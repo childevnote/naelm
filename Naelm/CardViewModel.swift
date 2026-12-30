@@ -72,12 +72,12 @@ func loadDeck(userID: String, context: ModelContext) {
     }
     let masteredIDs = Set((try? context.fetch(FetchDescriptor<LearningProgress>(predicate: masteredPred)))?.compactMap { $0.vocabulary?.wordID } ?? [])
 
-    // 3) 전체 비숙달 단어 가져오기
-    var allDescriptor = FetchDescriptor<Vocabulary>(sortBy: [SortDescriptor(\.frequencyLevel)])
-    allDescriptor.fetchLimit = dailyGoal * 10
+    // 3) 전체 비숙달 단어 가져오기 (fetchLimit 제거 — Level 2~4 단어 누락 및 200단어 후 빈 덱 방지)
+    let allDescriptor = FetchDescriptor<Vocabulary>(sortBy: [SortDescriptor(\.frequencyLevel)])
     let allVocab = (try? context.fetch(allDescriptor))?.filter { !masteredIDs.contains($0.wordID) } ?? []
 
-    let currentLevelFreq = max(1, estimatedLevel)
+    // estimatedLevel(1=600미만, 2=600, 3=700, 4=800, 5=900) → frequencyLevel(1~4) 매핑
+    let currentLevelFreq = Self.frequencyLevel(fromEstimatedLevel: estimatedLevel)
     let targetLevels = TOEICScoreRange.frequencyLevels(forTarget: targetScore)
 
     // ── 4) SRS 복습 대상 우선 편입 (최대 50%) ──
@@ -98,7 +98,7 @@ func loadDeck(userID: String, context: ModelContext) {
     let warmupIDs = Set(warmupItems.map(\.wordID))
 
     // ── 6) 메인 덱 (40%/60%) ──
-    let remainSlot = dailyGoal - srsSlot - warmupCount
+    let remainSlot = max(0, dailyGoal - srsSlot - warmupCount)
     let currentLevelWords = allVocab.filter {
         $0.frequencyLevel == currentLevelFreq && !srsIDs.contains($0.wordID) && !warmupIDs.contains($0.wordID)
     }.shuffled()
@@ -107,18 +107,20 @@ func loadDeck(userID: String, context: ModelContext) {
         && !srsIDs.contains($0.wordID) && !warmupIDs.contains($0.wordID)
     }.shuffled()
 
-    let currentCount = max(1, Int(Double(remainSlot) * 0.4))
-    let targetCount = remainSlot - currentCount
-
     var mainDeck: [Vocabulary] = []
-    mainDeck += Array(currentLevelWords.prefix(currentCount))
-    mainDeck += Array(targetLevelWords.prefix(targetCount))
+    if remainSlot > 0 {
+        let currentCount = min(remainSlot, max(1, Int(Double(remainSlot) * 0.4)))
+        let targetCount = max(0, remainSlot - currentCount)
 
-    // 부족분 보충
-    if mainDeck.count < remainSlot {
-        let existing = Set(mainDeck.map(\.wordID)).union(srsIDs).union(warmupIDs)
-        let more = allVocab.filter { !existing.contains($0.wordID) }.shuffled()
-        mainDeck += Array(more.prefix(remainSlot - mainDeck.count))
+        mainDeck += Array(currentLevelWords.prefix(currentCount))
+        mainDeck += Array(targetLevelWords.prefix(targetCount))
+
+        // 부족분 보충
+        if mainDeck.count < remainSlot {
+            let existing = Set(mainDeck.map(\.wordID)).union(srsIDs).union(warmupIDs)
+            let more = allVocab.filter { !existing.contains($0.wordID) }.shuffled()
+            mainDeck += Array(more.prefix(remainSlot - mainDeck.count))
+        }
     }
 
     // ── 최종 조립: 워밍업 → SRS 복습 → 메인 ──
@@ -135,7 +137,15 @@ func loadDeck(userID: String, context: ModelContext) {
     sessionManager.startSession(userID: userID)
     sessionStats = sessionManager.stats
     isLoading = false
-    startTimer()
+    if !cardDeck.isEmpty {
+        startTimer()
+    }
+}
+
+/// estimatedLevel(0~5)을 Vocabulary/Grammar 레벨(1~4)로 안전하게 변환합니다.
+static func frequencyLevel(fromEstimatedLevel level: Int) -> Int {
+    guard level > 0 else { return 1 }
+    return max(1, min(4, level - 1))
 }
 
 // MARK: - Handle Swipe
@@ -240,6 +250,8 @@ func loadReviewDeck(context: ModelContext) {
 var onTimerExpired: (() -> Void)?
 
 private func timerExpired() {
+    isTimerRunning = false
+    timerRemaining = 0
     HapticManager.shared.playIncorrect()
     onTimerExpired?()
 }

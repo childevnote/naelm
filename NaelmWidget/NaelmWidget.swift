@@ -7,7 +7,7 @@
 //  지원 크기:  .systemSmall
 //  데이터:     App Group UserDefaults (group.naelm.shared)
 //  업데이트:   앱이 WidgetCenter.shared.reloadAllTimelines()를 호출할 때
-//             + 15분마다 자동 갱신
+//             + 30분마다 및 자정마다 자동 갱신
 //  ──────────────────────────────────────────────
 
 import WidgetKit
@@ -43,20 +43,47 @@ struct NaelmWidgetProvider: TimelineProvider {
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<NaelmWidgetEntry>) -> Void) {
-        let entry = currentEntry()
-        // 30분 후 다시 갱신 (앱이 reloadAllTimelines를 호출하면 더 빨리 갱신됨)
-        let nextUpdate = Calendar.current.date(byAdding: .minute, value: 30, to: entry.date) ?? entry.date
+        let now = Date()
+        let entry = currentEntry(now: now)
+        let calendar = Calendar.current
+        // 30분 후 갱신 또는 다음 자정 갱신 중 더 이른 시점 선택
+        let thirtyMinutes = calendar.date(byAdding: .minute, value: 30, to: now) ?? now.addingTimeInterval(1800)
+        let nextMidnight = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now)) ?? thirtyMinutes
+        let nextUpdate = min(thirtyMinutes, nextMidnight)
         let timeline = Timeline(entries: [entry], policy: .after(nextUpdate))
         completion(timeline)
     }
 
-    private func currentEntry() -> NaelmWidgetEntry {
+    private func currentEntry(now: Date = Date()) -> NaelmWidgetEntry {
         let defaults = sharedDefaults
+        let rawStreak = defaults?.integer(forKey: "naelm.widget.streak") ?? 0
+        let rawVocabCompleted = defaults?.bool(forKey: "naelm.widget.vocabCompleted") ?? false
+        let rawGrammarCompleted = defaults?.bool(forKey: "naelm.widget.grammarCompleted") ?? false
+
+        guard let lastUpdated = defaults?.object(forKey: "naelm.widget.lastUpdated") as? Date else {
+            return NaelmWidgetEntry(
+                date: now,
+                streak: rawStreak,
+                vocabCompleted: rawVocabCompleted,
+                grammarCompleted: rawGrammarCompleted
+            )
+        }
+
+        let calendar = Calendar.current
+        let isToday = calendar.isDate(lastUpdated, inSameDayAs: now)
+        let isYesterdayOrToday: Bool = {
+            if isToday { return true }
+            guard let yesterday = calendar.date(byAdding: .day, value: -1, to: calendar.startOfDay(for: now)) else {
+                return false
+            }
+            return calendar.isDate(lastUpdated, inSameDayAs: yesterday)
+        }()
+
         return NaelmWidgetEntry(
-            date: Date(),
-            streak: defaults?.integer(forKey: "naelm.widget.streak") ?? 0,
-            vocabCompleted: defaults?.bool(forKey: "naelm.widget.vocabCompleted") ?? false,
-            grammarCompleted: defaults?.bool(forKey: "naelm.widget.grammarCompleted") ?? false
+            date: now,
+            streak: isYesterdayOrToday ? rawStreak : 0,
+            vocabCompleted: isToday ? rawVocabCompleted : false,
+            grammarCompleted: isToday ? rawGrammarCompleted : false
         )
     }
 }
@@ -85,7 +112,41 @@ struct NaelmWidgetEntryView: View {
     }
 
     var body: some View {
-        ZStack {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("바로 학습")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.88))
+                Spacer()
+                Image(systemName: "arrow.up.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.75))
+            }
+            Spacer()
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Image(systemName: "flame.fill")
+                        .foregroundStyle(.orange)
+                        .font(.system(size: 20, weight: .bold))
+                    Text("\(entry.streak)")
+                        .font(.system(size: 34, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white)
+                }
+                Text("연속 학습일")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.78))
+            }
+
+            Spacer()
+
+            Text(footerMessage)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.white.opacity(0.72))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(14)
+        .containerBackground(for: .widget) {
             LinearGradient(
                 colors: [
                     Color(red: 0.13, green: 0.40, blue: 0.22),
@@ -94,42 +155,6 @@ struct NaelmWidgetEntryView: View {
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
-                .ignoresSafeArea()
-
-            VStack(alignment: .leading, spacing: 0) {
-                HStack {
-                    Text("바로 학습")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.88))
-                    Spacer()
-                    Image(systemName: "arrow.up.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.75))
-                }
-                Spacer()
-
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "flame.fill")
-                            .foregroundStyle(.orange)
-                            .font(.system(size: 20, weight: .bold))
-                        Text("\(entry.streak)")
-                            .font(.system(size: 34, weight: .bold, design: .rounded))
-                            .foregroundStyle(.white)
-                    }
-                    Text("연속 학습일")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.78))
-                }
-
-                Spacer()
-
-                Text(footerMessage)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.72))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(14)
         }
         .widgetURL(destinationURL)
     }

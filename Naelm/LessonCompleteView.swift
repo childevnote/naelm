@@ -53,10 +53,14 @@ struct LessonCompleteView: View {
     @State private var scoreCardScale: CGFloat = 0.7
     @State private var buttonOpacity: Double = 0.0
     @State private var particleOpacity: Double = 0.0
-    @State private var isShareSheetPresented: Bool = false
-    @State private var shareImage: UIImage? = nil
+    @State private var sharePayload: SharePayload? = nil
     // 파티클들
     @State private var particles: [ParticleData] = LessonCompleteView.makeParticles()
+
+    private struct SharePayload: Identifiable {
+        let id = UUID()
+        let image: UIImage
+    }
 
     enum AnimationPhase {
         case intro       // "학습 완료!" 텍스트 표시
@@ -87,12 +91,10 @@ struct LessonCompleteView: View {
                     .offset(y: contentOffset)
             }
         }
-        .onAppear { startAnimation() }
-        .sheet(isPresented: $isShareSheetPresented) {
-            if let img = shareImage {
-                ShareSheet(activityItems: [img])
-                    .ignoresSafeArea()
-            }
+        .task { await runCompletionAnimation() }
+        .sheet(item: $sharePayload) { payload in
+            ShareSheet(activityItems: [payload.image])
+                .ignoresSafeArea()
         }
     }
 
@@ -120,53 +122,49 @@ struct LessonCompleteView: View {
     // MARK: - Result Content
 
     private var resultContentView: some View {
-        VStack(spacing: 28) {
-            Spacer()
+        ScrollView {
+            VStack(spacing: 24) {
+                // 상단 아이콘
+                ZStack {
+                    Circle()
+                        .fill(AppPalette.forest.opacity(colorScheme == .dark ? 0.25 : 0.10))
+                        .frame(width: 100, height: 100)
+                    Text("✅")
+                        .font(.system(size: 50))
+                }
+                .padding(.top, 24)
 
-            // 상단 아이콘
-            ZStack {
-                Circle()
-                    .fill(AppPalette.forest.opacity(colorScheme == .dark ? 0.25 : 0.10))
-                    .frame(width: 110, height: 110)
-                Text("✅")
-                    .font(.system(size: 56))
-            }
-
-            // 메인 타이틀
-            VStack(spacing: 6) {
-                Text("수고했어요! 👏")
-                    .font(.pretendardBold(26))
-                    .foregroundStyle(colorScheme == .dark ? AppPalette.mint : AppPalette.forest)
-                Text(result.sessionLabel + " 완료")
-                    .font(.pretendardMedium(15))
-                    .foregroundStyle(.secondary)
-            }
-
-            // 카드 영역
-            VStack(spacing: 16) {
-                // XP 카드
-                xpCard
-                    .scaleEffect(xpCardScale)
-
-                // 연속 학습일 카드 (오늘 첫 학습일 때만)
-                if result.isFirstStudyToday && result.streakDays > 0 {
-                    streakCard
-                        .scaleEffect(streakCardScale)
+                // 메인 타이틀
+                VStack(spacing: 6) {
+                    Text("수고했어요! 👏")
+                        .font(.pretendardBold(26))
+                        .foregroundStyle(AppColor.primary)
+                    Text(result.sessionLabel + " 완료")
+                        .font(.pretendardMedium(15))
+                        .foregroundStyle(.secondary)
                 }
 
-                // 추정 점수 변동 카드
-                if result.scoreDelta != 0 {
-                    scoreDeltaCard
-                        .scaleEffect(scoreCardScale)
+                // 카드 영역
+                VStack(spacing: 14) {
+                    xpCard
+                        .scaleEffect(xpCardScale)
+
+                    if result.isFirstStudyToday && result.streakDays > 0 {
+                        streakCard
+                            .scaleEffect(streakCardScale)
+                    }
+
+                    if result.scoreDelta != 0 {
+                        scoreDeltaCard
+                            .scaleEffect(scoreCardScale)
+                    }
                 }
+                .padding(.horizontal, 24)
             }
-            .padding(.horizontal, 24)
-
-            Spacer()
-
-            // 버튼 영역
-            VStack(spacing: 12) {
-                // 인스타그램 스토리 공유 버튼
+            .padding(.bottom, 24)
+        }
+        .safeAreaInset(edge: .bottom) {
+            VStack(spacing: 10) {
                 Button {
                     HapticManager.shared.playTap()
                     renderShareCard()
@@ -177,30 +175,25 @@ struct LessonCompleteView: View {
                         Text("스토리 공유하기")
                             .font(.pretendardSemiBold(16))
                     }
-                    .foregroundStyle(colorScheme == .dark ? AppPalette.mint : AppPalette.forest)
+                    .foregroundStyle(AppColor.primary)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 15)
+                    .padding(.vertical, 14)
                     .background(
                         RoundedRectangle(cornerRadius: 18)
-                            .stroke(
-                                colorScheme == .dark ? AppPalette.mint.opacity(0.5) : AppPalette.forest.opacity(0.4),
-                                lineWidth: 1.5
-                            )
+                            .stroke(AppColor.primary.opacity(0.45), lineWidth: 1.5)
                     )
                 }
                 .buttonStyle(.plain)
-                .padding(.horizontal, 24)
 
-                // 홈으로 버튼
                 Button {
                     HapticManager.shared.playTap()
                     onDismiss()
                 } label: {
                     Text("홈으로")
-                        .font(.pretendardBold(18))
+                        .font(.pretendardBold(17))
                         .foregroundStyle(.white)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 18)
+                        .padding(.vertical, 16)
                         .background(
                             RoundedRectangle(cornerRadius: 20)
                                 .fill(AppGradient.primaryButton(scheme: colorScheme))
@@ -211,11 +204,12 @@ struct LessonCompleteView: View {
                         )
                 }
                 .buttonStyle(.plain)
-                .padding(.horizontal, 24)
             }
+            .padding(.horizontal, 24)
+            .padding(.top, 10)
+            .padding(.bottom, 16)
+            .background(.ultraThinMaterial)
             .opacity(buttonOpacity)
-
-            Spacer().frame(height: 20)
         }
     }
 
@@ -355,7 +349,7 @@ struct LessonCompleteView: View {
                         .font(.pretendardSemiBold(18))
                         .foregroundStyle(accentColor.opacity(0.8))
                 }
-                Text("현재 추정: \(result.updatedEstimatedScore)점대")
+                Text("현재 추정: 약 \(result.updatedEstimatedScore)점")
                     .font(.pretendardMedium(12))
                     .foregroundStyle(.secondary)
             }
@@ -389,9 +383,9 @@ struct LessonCompleteView: View {
             VStack(spacing: 24) {
                 Spacer()
 
-                Text("낼름")
-                    .font(.custom("Pretendard-Black", size: 42))
-                    .foregroundStyle(.white.opacity(0.9))
+                Text("Naelm")
+                    .font(.pretendardBold(42))
+                    .foregroundStyle(.white.opacity(0.92))
                     .tracking(4)
 
                 Text("TOEIC 학습 완료")
@@ -461,8 +455,7 @@ struct LessonCompleteView: View {
         let renderer = ImageRenderer(content: cardView)
         renderer.scale = 3.0 // Retina
         guard let uiImage = renderer.uiImage else { return }
-        shareImage = uiImage
-        isShareSheetPresented = true
+        sharePayload = SharePayload(image: uiImage)
     }
 
     // MARK: - Particle Layer
@@ -487,61 +480,58 @@ struct LessonCompleteView: View {
     // MARK: - Animation Sequence
 
     // ARCH FIX: Replaced DispatchQueue.main.asyncAfter with structured Task for memory safety
-    private func startAnimation() {
-        // 1) 인트로 텍스트 팝인
+    private func runCompletionAnimation() async {
         withAnimation(.spring(response: 0.5, dampingFraction: 0.6)) {
             introScale = 1.0
             introOpacity = 1.0
         }
 
-        Task { @MainActor in
-            // 파티클 폭발
-            try? await Task.sleep(nanoseconds: 300_000_000)
-            withAnimation(.easeOut(duration: 0.4)) {
-                particleOpacity = 1.0
-            }
-            HapticManager.shared.playCelebration()
-            animateParticles()
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        guard !Task.isCancelled else { return }
+        withAnimation(.easeOut(duration: 0.4)) {
+            particleOpacity = 1.0
+        }
+        HapticManager.shared.playCelebration()
+        animateParticles()
 
-            // 2) 인트로 텍스트 페이드아웃
-            try? await Task.sleep(nanoseconds: 1_100_000_000)
-            withAnimation(.easeIn(duration: 0.5)) {
-                introOpacity = 0
-                introScale = 1.3
-            }
+        try? await Task.sleep(nanoseconds: 1_100_000_000)
+        guard !Task.isCancelled else { return }
+        withAnimation(.easeIn(duration: 0.5)) {
+            introOpacity = 0
+            introScale = 1.3
+        }
 
-            // 3) 결과 컨텐츠 등장
-            try? await Task.sleep(nanoseconds: 500_000_000)
-            phase = .content
-            withAnimation(.spring(response: 0.6, dampingFraction: 0.75)) {
-                contentOpacity = 1.0
-                contentOffset = 0
-            }
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        guard !Task.isCancelled else { return }
+        phase = .content
+        withAnimation(.spring(response: 0.6, dampingFraction: 0.75)) {
+            contentOpacity = 1.0
+            contentOffset = 0
+        }
 
-            // 4) XP 카드 팝인
-            try? await Task.sleep(nanoseconds: 200_000_000)
-            withAnimation(.spring(response: 0.5, dampingFraction: 0.6)) {
-                xpCardScale = 1.0
-            }
-            animateXPCount()
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        guard !Task.isCancelled else { return }
+        withAnimation(.spring(response: 0.5, dampingFraction: 0.6)) {
+            xpCardScale = 1.0
+        }
+        animateXPCount()
 
-            // 5) 스트릭 카드 팝인
-            try? await Task.sleep(nanoseconds: 250_000_000)
-            withAnimation(.spring(response: 0.5, dampingFraction: 0.6)) {
-                streakCardScale = 1.0
-            }
+        try? await Task.sleep(nanoseconds: 250_000_000)
+        guard !Task.isCancelled else { return }
+        withAnimation(.spring(response: 0.5, dampingFraction: 0.6)) {
+            streakCardScale = 1.0
+        }
 
-            // 6) 점수 변동 카드 팝인
-            try? await Task.sleep(nanoseconds: 200_000_000)
-            withAnimation(.spring(response: 0.5, dampingFraction: 0.6)) {
-                scoreCardScale = 1.0
-            }
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        guard !Task.isCancelled else { return }
+        withAnimation(.spring(response: 0.5, dampingFraction: 0.6)) {
+            scoreCardScale = 1.0
+        }
 
-            // 7) 버튼 페이드인
-            try? await Task.sleep(nanoseconds: 250_000_000)
-            withAnimation(.easeOut(duration: 0.4)) {
-                buttonOpacity = 1.0
-            }
+        try? await Task.sleep(nanoseconds: 250_000_000)
+        guard !Task.isCancelled else { return }
+        withAnimation(.easeOut(duration: 0.4)) {
+            buttonOpacity = 1.0
         }
     }
 
@@ -562,7 +552,7 @@ struct LessonCompleteView: View {
                 let progress = Double(i) / Double(steps)
                 let easedProgress = 1.0 - pow(1.0 - progress, 2)
                 withAnimation(.linear(duration: stepInterval)) {
-                    xpCountDisplayed = Int(Double(target) * easedProgress)
+                    xpCountDisplayed = i == steps ? target : Int(Double(target) * easedProgress)
                 }
             }
         }

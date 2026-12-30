@@ -20,7 +20,7 @@ struct HelpPageView: View {
                     VStack(spacing: 8) {
                         Image(systemName: "book.closed.fill")
                             .font(.system(size: 48))
-                            .foregroundStyle(AppPalette.forest)
+                            .foregroundStyle(AppColor.primary)
                         Text("Naelm 사용 가이드")
                             .font(.pretendardBold(24))
                         Text("토익 영단어 · 문법 마스터")
@@ -101,15 +101,15 @@ struct HelpPageView: View {
                         ]
                     )
 
-                    // 마이페이지
+                    // 마이페이지 & 설정
                     helpSection(
                         icon: "person.fill",
-                        title: "마이페이지",
+                        title: "마이페이지 및 설정",
                         items: [
-                            "현재 수준, 목표 점수, 연속 학습일, 총 XP를 확인할 수 있습니다.",
+                            "마이페이지에서 현재 수준, 목표 점수, 연속 학습일, 총 XP를 확인할 수 있습니다.",
                             "목표 점수를 변경하면 일일 학습량이 자동으로 조정됩니다.",
-                            "문제 유형별 정답/오답 분석 그래프를 확인할 수 있습니다.",
-                            "화면 모드(라이트/다크/시스템)를 변경할 수 있습니다.",
+                            "문제 유형별 정답/오답 분석 그래프와 친구 목록을 확인할 수 있습니다.",
+                            "홈 우측 상단 설정 버튼에서 화면 모드(라이트/다크/시스템), 일일 알림, 닉네임 변경 및 iCloud 백업/복원을 관리할 수 있습니다.",
                         ]
                     )
 
@@ -144,7 +144,7 @@ struct HelpPageView: View {
             HStack(spacing: 8) {
                 Image(systemName: icon)
                     .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(AppPalette.forest)
+                    .foregroundStyle(AppColor.primary)
                 Text(title)
                     .font(.pretendardBold(17))
             }

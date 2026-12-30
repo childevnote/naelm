@@ -49,11 +49,17 @@ struct OnboardingView: View {
                 OnboardingPlacementIntroView(
                     onStartTest: {
                         loadPlacementQuestions()
-                        step = .placementTest
-                        startTimer()
+                        if placementQuestions.isEmpty {
+                            estimatedLevel = 2
+                            saveResultAndGoToNickname(completedPlacementTest: false)
+                        } else {
+                            step = .placementTest
+                            startTimer()
+                        }
                     },
                     onSkip: {
-                        finishOnboarding(level: 2)
+                        estimatedLevel = 2
+                        saveResultAndGoToNickname(completedPlacementTest: false)
                     }
                 )
             case .placementTest:
@@ -74,7 +80,7 @@ struct OnboardingView: View {
                     estimatedLevel: estimatedLevel,
                     selectedTarget: selectedTarget,
                     onConfirm: {
-                        saveResultAndGoToNickname()
+                        saveResultAndGoToNickname(completedPlacementTest: true)
                     }
                 )
             case .nickname:
@@ -162,24 +168,25 @@ struct OnboardingView: View {
         let grammars = fetchAllGrammar()
 
         var qs: [PlacementQuestion] = []
-        // 전역 중복 방지용 영어 단어 집합 (모든 makeVocabQuestions 호출 간 공유)
+        // 전역 중복 방지 집합 (모든 호출 간 공유)
         var usedEnglish = Set<String>()
+        var usedGrammarIDs = Set<String>()
 
         // 600점대 5문제: vocab level 1 (3) + grammar level 1 (2)
         qs += makeVocabQuestions(from: vocabs, level: 1, count: 3, targetLevel: 1, allVocabs: vocabs, usedEnglish: &usedEnglish)
-        qs += makeGrammarQuestions(from: grammars, level: 1, count: 2, targetLevel: 1)
+        qs += makeGrammarQuestions(from: grammars, level: 1, count: 2, targetLevel: 1, usedGrammarIDs: &usedGrammarIDs)
 
         // 700점대 5문제: vocab level 2 (3) + grammar level 2 (2)
         qs += makeVocabQuestions(from: vocabs, level: 2, count: 3, targetLevel: 2, allVocabs: vocabs, usedEnglish: &usedEnglish)
-        qs += makeGrammarQuestions(from: grammars, level: 2, count: 2, targetLevel: 2)
+        qs += makeGrammarQuestions(from: grammars, level: 2, count: 2, targetLevel: 2, usedGrammarIDs: &usedGrammarIDs)
 
         // 800점대 5문제: vocab level 3 (3) + grammar level 3 (2)
         qs += makeVocabQuestions(from: vocabs, level: 3, count: 3, targetLevel: 3, allVocabs: vocabs, usedEnglish: &usedEnglish)
-        qs += makeGrammarQuestions(from: grammars, level: 3, count: 2, targetLevel: 3)
+        qs += makeGrammarQuestions(from: grammars, level: 3, count: 2, targetLevel: 3, usedGrammarIDs: &usedGrammarIDs)
 
-        // 900점대 5문제: vocab level 3 고급 (3) + grammar level 4 (2)
-        qs += makeVocabQuestions(from: vocabs, level: 3, count: 3, targetLevel: 4, allVocabs: vocabs, usedEnglish: &usedEnglish)
-        qs += makeGrammarQuestions(from: grammars, level: 4, count: 2, targetLevel: 4)
+        // 900점대 5문제: vocab level 4 (3) + grammar level 4 (2)
+        qs += makeVocabQuestions(from: vocabs, level: 4, count: 3, targetLevel: 4, allVocabs: vocabs, usedEnglish: &usedEnglish)
+        qs += makeGrammarQuestions(from: grammars, level: 4, count: 2, targetLevel: 4, usedGrammarIDs: &usedGrammarIDs)
 
         // 600→700→800→900 순서대로 배치 (섞지 않고 점점 어려워지게)
         placementQuestions = qs
@@ -232,36 +239,39 @@ struct OnboardingView: View {
         return result
     }
 
-    private func makeGrammarQuestions(from grammars: [Grammar], level: Int, count: Int, targetLevel: Int) -> [PlacementQuestion] {
-        let effectiveLevel = min(level, 3)
-        let filtered = grammars.filter { $0.difficultyLevel == effectiveLevel }.shuffled()
+    private func makeGrammarQuestions(from grammars: [Grammar], level: Int, count: Int, targetLevel: Int, usedGrammarIDs: inout Set<String>) -> [PlacementQuestion] {
+        let filtered = grammars.filter {
+            $0.difficultyLevel == level && !usedGrammarIDs.contains($0.grammarID)
+        }.shuffled()
         // blankTarget이 있고 correctExample에 실제로 포함되는 문법만 선택
         let validGrammars = filtered.filter { g in
             !g.blankTarget.isEmpty &&
             !g.correctExample.isEmpty &&
-            g.correctExample.contains(g.blankTarget) &&
             !g.distractors.trimmingCharacters(in: .whitespaces).isEmpty
         }
-        let selected = Array(validGrammars.prefix(count))
-        // 이미 사용된 blankTarget 추적 (중복 방지)
         var usedTargets = Set<String>()
         var result: [PlacementQuestion] = []
-        for g in selected {
+        for g in validGrammars {
+            guard result.count < count else { break }
             guard !usedTargets.contains(g.blankTarget.lowercased()) else { continue }
-            usedTargets.insert(g.blankTarget.lowercased())
 
-            let sentenceWithBlank = g.correctExample.replacingOccurrences(of: g.blankTarget, with: "___")
+            let sentenceWithBlank = QuizViewModel.blankSentence(g.correctExample, target: g.blankTarget)
             guard sentenceWithBlank != g.correctExample else { continue }
+            usedTargets.insert(g.blankTarget.lowercased())
+            usedGrammarIDs.insert(g.grammarID)
 
-            var distractors = g.distractors.components(separatedBy: ",")
-                .map { $0.trimmingCharacters(in: .whitespaces) }
-                .filter { !$0.isEmpty && $0 != g.blankTarget }
-            // 빈칸인 보기 제거 및 중복 제거
-            distractors = Array(Set(distractors)).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+            var seen = Set<String>([g.blankTarget.lowercased()])
+            var distractors: [String] = []
+            for raw in g.distractors.components(separatedBy: ",") {
+                let d = raw.trimmingCharacters(in: .whitespaces)
+                if !d.isEmpty && seen.insert(d.lowercased()).inserted {
+                    distractors.append(d)
+                }
+            }
             let fallbacks = ["however", "therefore", "although", "moreover", "consequently", "nevertheless"]
             for f in fallbacks.shuffled() {
                 guard distractors.count < 3 else { break }
-                if f != g.blankTarget && !distractors.contains(f) {
+                if seen.insert(f.lowercased()).inserted {
                     distractors.append(f)
                 }
             }
@@ -314,15 +324,23 @@ struct OnboardingView: View {
 
         if s600 >= 3 {
             level = 2  // 600점대
-        }
-        if s600 >= 2 && s700 >= 3 {
-            level = 3  // 700점대
-        }
-        if s700 >= 2 && s800 >= 3 {
-            level = 4  // 800점대
-        }
-        if s800 >= 2 && s900 >= 3 {
-            level = 5  // 900점대
+            if s700 >= 3 {
+                level = 3  // 700점대
+                if s800 >= 3 {
+                    level = 4  // 800점대
+                    if s900 >= 3 {
+                        level = 5  // 900점대
+                    }
+                }
+            }
+        } else if s600 >= 2 && s700 >= 3 {
+            level = 3
+            if s800 >= 3 {
+                level = 4
+                if s900 >= 3 {
+                    level = 5
+                }
+            }
         }
 
         // 보정: 전체 정답이 매우 적으면 하향
@@ -333,8 +351,8 @@ struct OnboardingView: View {
 
     // MARK: - Finish
 
-    /// 결과 화면에서 닉네임 설정 단계로 이동하기 전에 레벨을 저장합니다.
-    private func saveResultAndGoToNickname() {
+    /// 결과 화면(또는 스킵)에서 닉네임 설정 단계로 이동하기 전에 레벨을 저장합니다.
+    private func saveResultAndGoToNickname(completedPlacementTest: Bool) {
         guard let userID = authManager.userID else { return }
 
         let predicate = #Predicate<UserProfile> { $0.userID == userID }
@@ -350,7 +368,7 @@ struct OnboardingView: View {
         profile.targetScore = selectedTarget
         profile.estimatedLevel = estimatedLevel
         profile.estimatedScore = GamificationService.defaultScore(forLevel: estimatedLevel)
-        profile.hasCompletedPlacementTest = true
+        profile.hasCompletedPlacementTest = completedPlacementTest
 
         let gap = max(0, selectedTarget - estimatedLevel * 100 - 400)
         profile.dailyVocabGoal = min(40, max(10, 15 + gap / 50))
@@ -378,7 +396,6 @@ struct OnboardingView: View {
         profile.estimatedLevel = level
         profile.estimatedScore = GamificationService.defaultScore(forLevel: level)
         profile.hasCompletedOnboarding = true
-        profile.hasCompletedPlacementTest = true
 
         let gap = max(0, selectedTarget - level * 100 - 400)
         profile.dailyVocabGoal = min(40, max(10, 15 + gap / 50))
@@ -387,8 +404,7 @@ struct OnboardingView: View {
         try? modelContext.save()
         HapticManager.shared.playOnboardingComplete()
 
-        // 저장된 닉네임 전달 후 환영 화면으로
-        savedNickname = profile.nickname
+        savedNickname = name ?? profile.nickname
         withAnimation { step = .welcome }
     }
 

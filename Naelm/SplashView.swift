@@ -72,7 +72,7 @@ struct SplashView: View {
             }
         }
         .opacity(wholeOpacity)
-        .onAppear { startAnimation() }
+        .task { await runSplashSequence() }
     }
 
     // MARK: - Background
@@ -167,42 +167,28 @@ struct SplashView: View {
 
     // MARK: - Animation
 
-    private func startAnimation() {
-        // 앱 시작 햅틱
+    private func runSplashSequence() async {
         HapticManager.shared.playAppLaunch()
 
-        // 배경 페이드인
         withAnimation(.easeIn(duration: 0.35)) {
             bgOpacity = 1.0
         }
-
-        // 로고 팝인
         withAnimation(.spring(response: 0.55, dampingFraction: 0.65).delay(0.15)) {
             logoScale   = 1.0
             logoOpacity = 1.0
         }
-
-        // 타이틀 슬라이드업
         withAnimation(.easeOut(duration: 0.45).delay(0.5)) {
             titleOpacity = 1.0
             titleOffset  = 0
         }
-
-        // 슬로건 슬라이드업
         withAnimation(.easeOut(duration: 0.40).delay(0.7)) {
             sloganOpacity = 1.0
             sloganOffset  = 0
         }
 
-        // ARCH FIX: Use Task instead of DispatchQueue.main.asyncAfter
-        Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 2_200_000_000)
-            withAnimation(.easeIn(duration: 0.45)) {
-                wholeOpacity = 0.0
-            }
-            try? await Task.sleep(nanoseconds: 450_000_000)
-            onComplete()
-        }
+        try? await Task.sleep(nanoseconds: 1_800_000_000)
+        guard !Task.isCancelled else { return }
+        onComplete()
     }
 }
 

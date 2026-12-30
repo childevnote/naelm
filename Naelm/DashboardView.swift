@@ -13,6 +13,11 @@ struct DashboardView: View {
     @Environment(AuthenticationManager.self) var authManager
     @Environment(\.modelContext) private var modelContext
     @Environment(\.colorScheme) private var colorScheme
+    @Binding var pendingLaunchAction: DashboardLaunchAction?
+
+    init(pendingLaunchAction: Binding<DashboardLaunchAction?> = .constant(nil)) {
+        self._pendingLaunchAction = pendingLaunchAction
+    }
 
     @State private var streak: Int = 0
     @State private var dueVocabCount: Int = 0
@@ -39,9 +44,6 @@ struct DashboardView: View {
     @State private var showSettings = false
 
     private let dailyGoal = LearningSessionManager.defaultDailyGoalXP
-
-    // 문법 퀴즈 완주 날짜 (AppStorage — userID별로 저장)
-    @AppStorage("lastGrammarQuizCompletedDate") private var lastGrammarQuizCompletedDateRaw: Double = 0
 
     var body: some View {
         NavigationStack {
@@ -99,7 +101,7 @@ struct DashboardView: View {
                     )
                 }
                 .padding(16)
-                .padding(.top, 30)
+                .padding(.top, 44)
                 .padding(.bottom, 16)
             }
             .background(AppGradient.background(scheme: colorScheme).ignoresSafeArea())
@@ -122,18 +124,24 @@ struct DashboardView: View {
             .sheet(isPresented: $showHelp) {
                 HelpPageView()
             }
-            .sheet(isPresented: $showSettings) {
+            .sheet(isPresented: $showSettings, onDismiss: {
+                Task { await refreshStats() }
+            }) {
                 SettingsView().environment(authManager)
             }
-            .onAppear { refreshStats() }
-            .refreshable { refreshStats() }
+            .onAppear {
+                Task { await refreshStats() }
+                consumePendingLaunchAction()
+            }
+            .refreshable {
+                await refreshStats()
+            }
+            .onChange(of: pendingLaunchAction) { _, _ in
+                consumePendingLaunchAction()
+            }
             .onOpenURL { url in
                 guard let action = DashboardLaunchAction(url: url) else { return }
-                switch action {
-                case .startVocabulary: showVocabSession = true
-                case .startGrammar:   showGrammarSession = true
-                case .startReview:    showReviewSession = true
-                }
+                handleLaunchAction(action)
             }
             .onChange(of: showVocabSession) { _, active in
                 refreshStatsAfterSessionDismiss(isActive: active)
@@ -184,87 +192,103 @@ struct DashboardView: View {
     }
 
     private var vocabCompleted: Bool { todayWordsStudied >= dailyVocabGoal }
-    /// 문법 퀴즈를 오늘 완주했으면 완료
-    private var grammarCompleted: Bool {
-        guard lastGrammarQuizCompletedDateRaw > 0 else { return false }
-        let lastDate = Date(timeIntervalSince1970: lastGrammarQuizCompletedDateRaw)
-        return Calendar.current.isDateInToday(lastDate)
+    private var grammarCompleted: Bool { todayGrammarStudied >= dailyGrammarGoal }
+
+    private func consumePendingLaunchAction() {
+        guard let action = pendingLaunchAction else { return }
+        pendingLaunchAction = nil
+        handleLaunchAction(action)
+    }
+
+    private func handleLaunchAction(_ action: DashboardLaunchAction) {
+        showVocabSession = false
+        showGrammarSession = false
+        showReviewSession = false
+        switch action {
+        case .startVocabulary:
+            if vocabCompleted { showVocabCompleteAlert = true }
+            else { showVocabSession = true }
+        case .startGrammar:
+            if grammarCompleted { showGrammarCompleteAlert = true }
+            else { showGrammarSession = true }
+        case .startReview:
+            if dueVocabCount + dueGrammarCount == 0 { showNoReviewAlert = true }
+            else { showReviewSession = true }
+        }
     }
 
     // MARK: - Refresh
 
-    private func refreshStats() {
-        Task { @MainActor in
-            guard let userID = authManager.userID else { return }
+    private func refreshStats() async {
+        guard let userID = authManager.userID else { return }
 
-            streak = GamificationService.currentStreak(userID: userID, context: modelContext)
-            weeklyHistory = GamificationService.weeklyHistory(userID: userID, context: modelContext)
+        streak = GamificationService.currentStreak(userID: userID, context: modelContext)
+        weeklyHistory = GamificationService.weeklyHistory(userID: userID, context: modelContext)
 
-            if let activity = GamificationService.todayActivity(userID: userID, context: modelContext) {
-                todayWordsStudied = activity.wordsStudied
-                todayGrammarStudied = activity.grammarStudied
-            } else {
-                todayWordsStudied = 0
-                todayGrammarStudied = 0
-            }
-
-            let predicate = #Predicate<UserProfile> { $0.userID == userID }
-            let descriptor = FetchDescriptor<UserProfile>(predicate: predicate)
-            if let profile = try? modelContext.fetch(descriptor).first {
-                dailyVocabGoal = profile.dailyVocabGoal
-                dailyGrammarGoal = profile.dailyGrammarGoal
-            }
-
-            // 복습 대기: 단어(markedForReview) + 문법(틀린 문제)
-            let vocabReviewPred = #Predicate<LearningProgress> {
-                $0.userID == userID && $0.markedForReview == true && $0.isMastered == false && $0.itemType == "vocabulary"
-            }
-            dueVocabCount = (try? modelContext.fetchCount(FetchDescriptor<LearningProgress>(predicate: vocabReviewPred))) ?? 0
-
-            let grammarReviewPred = #Predicate<LearningProgress> {
-                $0.userID == userID && $0.markedForReview == true && $0.isMastered == false && $0.itemType == "grammar"
-            }
-            dueGrammarCount = (try? modelContext.fetchCount(FetchDescriptor<LearningProgress>(predicate: grammarReviewPred))) ?? 0
-
-            // 총 학습일수 & 총 단어 수 (correctCount = 알고있어요만 카운트)
-            let allActivityPred = #Predicate<UserActivity> { $0.userID == userID }
-            let allActivities = (try? modelContext.fetch(FetchDescriptor<UserActivity>(predicate: allActivityPred))) ?? []
-            totalDaysStudied = allActivities.filter { $0.wordsStudied > 0 || $0.grammarStudied > 0 }.count
-            totalWordsStudied = allActivities.reduce(0) { $0 + $1.quizCorrect }
-
-            // 잔디밭용 최근 28일 데이터
-            let calendar = Calendar.current
-            let today = calendar.startOfDay(for: Date())
-            let start = calendar.date(byAdding: .day, value: -27, to: today) ?? today
-            var actMap: [Date: Int] = [:]
-            for a in allActivities {
-                let day = calendar.startOfDay(for: a.activityDate)
-                if day >= start { actMap[day, default: 0] += a.xpEarned }
-            }
-            monthlyActivity = actMap
-
-            // 위젯 데이터 업데이트
-            let vCompleted = todayWordsStudied >= dailyVocabGoal
-            let gCompleted = todayGrammarStudied >= dailyGrammarGoal
-            WidgetDataProvider.shared.update(
-                streak: streak,
-                vocabCompleted: vCompleted,
-                grammarCompleted: gCompleted
-            )
-
-            // 일일 알림 예약/취소
-            await NotificationService.shared.scheduleDailyReminderIfNeeded(
-                vocabCompleted: vCompleted,
-                grammarCompleted: gCompleted
-            )
+        if let activity = GamificationService.todayActivity(userID: userID, context: modelContext) {
+            todayWordsStudied = activity.wordsStudied
+            todayGrammarStudied = activity.grammarStudied
+        } else {
+            todayWordsStudied = 0
+            todayGrammarStudied = 0
         }
+
+        let predicate = #Predicate<UserProfile> { $0.userID == userID }
+        let descriptor = FetchDescriptor<UserProfile>(predicate: predicate)
+        if let profile = try? modelContext.fetch(descriptor).first {
+            dailyVocabGoal = profile.dailyVocabGoal
+            dailyGrammarGoal = profile.dailyGrammarGoal
+        }
+
+        // 복습 대기: 단어(markedForReview) + 문법(틀린 문제)
+        let vocabReviewPred = #Predicate<LearningProgress> {
+            $0.userID == userID && $0.markedForReview == true && $0.isMastered == false && $0.itemType == "vocabulary"
+        }
+        dueVocabCount = (try? modelContext.fetchCount(FetchDescriptor<LearningProgress>(predicate: vocabReviewPred))) ?? 0
+
+        let grammarReviewPred = #Predicate<LearningProgress> {
+            $0.userID == userID && $0.markedForReview == true && $0.isMastered == false && $0.itemType == "grammar"
+        }
+        dueGrammarCount = (try? modelContext.fetchCount(FetchDescriptor<LearningProgress>(predicate: grammarReviewPred))) ?? 0
+
+        // 총 학습일수 & 총 학습 단어 수 (문법 정답이 합산되던 버그 수정)
+        let allActivityPred = #Predicate<UserActivity> { $0.userID == userID }
+        let allActivities = (try? modelContext.fetch(FetchDescriptor<UserActivity>(predicate: allActivityPred))) ?? []
+        totalDaysStudied = allActivities.filter { $0.wordsStudied > 0 || $0.grammarStudied > 0 }.count
+        totalWordsStudied = allActivities.reduce(0) { $0 + $1.wordsStudied }
+
+        // 잔디밭용 최근 28일 데이터
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: Date())
+        let start = calendar.date(byAdding: .day, value: -27, to: today) ?? today
+        var actMap: [Date: Int] = [:]
+        for a in allActivities {
+            let day = calendar.startOfDay(for: a.activityDate)
+            if day >= start { actMap[day, default: 0] += a.xpEarned }
+        }
+        monthlyActivity = actMap
+
+        // 위젯 데이터 업데이트
+        let vCompleted = todayWordsStudied >= dailyVocabGoal
+        let gCompleted = todayGrammarStudied >= dailyGrammarGoal
+        WidgetDataProvider.shared.update(
+            streak: streak,
+            vocabCompleted: vCompleted,
+            grammarCompleted: gCompleted
+        )
+
+        // 일일 알림 예약/취소
+        await NotificationService.shared.scheduleDailyReminderIfNeeded(
+            vocabCompleted: vCompleted,
+            grammarCompleted: gCompleted
+        )
     }
 
     private func refreshStatsAfterSessionDismiss(isActive: Bool) {
         guard !isActive else { return }
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 300_000_000)
-            refreshStats()
+            await refreshStats()
         }
     }
 }

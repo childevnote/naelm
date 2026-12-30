@@ -21,17 +21,18 @@ private enum PretendardFont {
 
 /// NaelmApp.init()에서 호출 — UIKit 기반 뷰(NavigationBar 타이틀 등)에도 Pretendard 적용
 func applyPretendardFonts() {
-    // 네비게이션 바 타이틀 (Large)
-    let largeTitleAttrs: [NSAttributedString.Key: Any] = [
-        .font: UIFont(name: PretendardFont.bold, size: 34) ?? UIFont.systemFont(ofSize: 34, weight: .bold)
-    ]
-    UINavigationBar.appearance().largeTitleTextAttributes = largeTitleAttrs
+    let largeTitleFont = UIFont(name: PretendardFont.bold, size: 34) ?? UIFont.systemFont(ofSize: 34, weight: .bold)
+    let titleFont = UIFont(name: PretendardFont.semiBold, size: 17) ?? UIFont.systemFont(ofSize: 17, weight: .semibold)
 
-    // 네비게이션 바 타이틀 (Inline)
-    let titleAttrs: [NSAttributedString.Key: Any] = [
-        .font: UIFont(name: PretendardFont.semiBold, size: 17) ?? UIFont.systemFont(ofSize: 17, weight: .semibold)
-    ]
-    UINavigationBar.appearance().titleTextAttributes = titleAttrs
+    let appearance = UINavigationBarAppearance()
+    appearance.configureWithDefaultBackground()
+    appearance.largeTitleTextAttributes = [.font: largeTitleFont]
+    appearance.titleTextAttributes = [.font: titleFont]
+
+    let navBar = UINavigationBar.appearance()
+    navBar.standardAppearance = appearance
+    navBar.scrollEdgeAppearance = appearance
+    navBar.compactAppearance = appearance
 
     // 탭 바 아이템 폰트
     let tabItemFont = UIFont(name: PretendardFont.medium, size: 10) ?? UIFont.systemFont(ofSize: 10, weight: .medium)

@@ -1,7 +1,6 @@
 import SwiftUI
 import SwiftData
 import os
-import OSLog
 
 struct ReviewSessionView: View {
     @Environment(AuthenticationManager.self) var authManager
@@ -40,24 +39,24 @@ struct ReviewSessionView: View {
             Spacer()
             Image(systemName: "arrow.clockwise")
                 .font(.system(size: 56))
-                .foregroundStyle(.orange)
+                .foregroundStyle(AppPalette.warning)
             Text("어떤 복습을 할까요?")
-                .font(.title3).fontWeight(.bold)
+                .font(.pretendardBold(20))
 
             VStack(spacing: 12) {
                 Button { selectedMode = .vocabulary } label: {
                     HStack(spacing: 12) {
                         ZStack {
                             Circle()
-                                .fill(AppPalette.forest.opacity(dueVocabCount > 0 ? 0.18 : 0.08))
+                                .fill(AppColor.primary.opacity(dueVocabCount > 0 ? 0.18 : 0.08))
                                 .frame(width: 40, height: 40)
                             Image(systemName: "character.book.closed")
                                 .font(.system(size: 17, weight: .semibold))
-                                .foregroundStyle(dueVocabCount > 0 ? AppPalette.forest : Color.secondary)
+                                .foregroundStyle(dueVocabCount > 0 ? AppColor.primary : Color.secondary)
                         }
                         VStack(alignment: .leading, spacing: 2) {
                             Text("단어 복습")
-                                .fontWeight(.semibold)
+                                .font(.pretendardSemiBold(16))
                                 .foregroundStyle(dueVocabCount > 0 ? .primary : .secondary)
                             if dueVocabCount == 0 {
                                 Text("복습할 단어 없음")
@@ -66,7 +65,7 @@ struct ReviewSessionView: View {
                             } else {
                                 Text("\(dueVocabCount)개 대기 중")
                                     .font(.caption)
-                                    .foregroundStyle(AppPalette.forest)
+                                    .foregroundStyle(AppColor.primary)
                             }
                         }
                         Spacer()
@@ -78,8 +77,8 @@ struct ReviewSessionView: View {
                     .padding(14)
                     .background(
                         RoundedRectangle(cornerRadius: 14)
-                            .fill(AppPalette.forest.opacity(dueVocabCount > 0 ? 0.05 : 0.02))
-                            .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppPalette.forest.opacity(dueVocabCount > 0 ? 0.12 : 0.06), lineWidth: 1))
+                            .fill(AppColor.primary.opacity(dueVocabCount > 0 ? 0.08 : 0.03))
+                            .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppColor.primary.opacity(dueVocabCount > 0 ? 0.16 : 0.06), lineWidth: 1))
                     )
                     .opacity(dueVocabCount > 0 ? 1.0 : 0.5)
                 }
@@ -87,18 +86,19 @@ struct ReviewSessionView: View {
                 .disabled(dueVocabCount == 0)
 
                 Button { selectedMode = .grammar } label: {
+                    let gColor = AppColor.grammarAccent(scheme: colorScheme)
                     HStack(spacing: 12) {
                         ZStack {
                             Circle()
-                                .fill(AppPalette.grammarBrown.opacity(dueGrammarCount > 0 ? 0.18 : 0.08))
+                                .fill(gColor.opacity(dueGrammarCount > 0 ? 0.18 : 0.08))
                                 .frame(width: 40, height: 40)
                             Image(systemName: "text.book.closed")
                                 .font(.system(size: 17, weight: .semibold))
-                                .foregroundStyle(dueGrammarCount > 0 ? AppPalette.grammarBrown : Color.secondary)
+                                .foregroundStyle(dueGrammarCount > 0 ? gColor : Color.secondary)
                         }
                         VStack(alignment: .leading, spacing: 2) {
                             Text("문법 오답 복습")
-                                .fontWeight(.semibold)
+                                .font(.pretendardSemiBold(16))
                                 .foregroundStyle(dueGrammarCount > 0 ? .primary : .secondary)
                             if dueGrammarCount == 0 {
                                 Text("복습할 문법 없음")
@@ -107,7 +107,7 @@ struct ReviewSessionView: View {
                             } else {
                                 Text("\(dueGrammarCount)개 대기 중")
                                     .font(.caption)
-                                    .foregroundStyle(AppPalette.grammarBrown)
+                                    .foregroundStyle(gColor)
                             }
                         }
                         Spacer()
@@ -119,8 +119,8 @@ struct ReviewSessionView: View {
                     .padding(14)
                     .background(
                         RoundedRectangle(cornerRadius: 14)
-                            .fill(AppPalette.grammarBrown.opacity(dueGrammarCount > 0 ? 0.05 : 0.02))
-                            .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppPalette.grammarBrown.opacity(dueGrammarCount > 0 ? 0.12 : 0.06), lineWidth: 1))
+                            .fill(gColor.opacity(dueGrammarCount > 0 ? 0.08 : 0.03))
+                            .overlay(RoundedRectangle(cornerRadius: 14).stroke(gColor.opacity(dueGrammarCount > 0 ? 0.16 : 0.06), lineWidth: 1))
                     )
                     .opacity(dueGrammarCount > 0 ? 1.0 : 0.5)
                 }
@@ -130,6 +130,8 @@ struct ReviewSessionView: View {
             .padding(.horizontal, 32)
             Spacer()
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(AppGradient.background(scheme: colorScheme).ignoresSafeArea())
     }
 
     private func loadDueCounts() {
@@ -241,11 +243,16 @@ struct VocabReviewContent: View {
                 }
             }
         }
-        .onAppear { loadReviewWords() }
+        .onAppear {
+            if reviewWords.isEmpty && !isComplete {
+                loadReviewWords()
+            }
+        }
         .alert("복습을 종료할까요?", isPresented: $showLeaveAlert) {
             Button("계속 진행하기", role: .cancel) {}
             Button("종료하기", role: .destructive) {
                 sessionManager.endSession(context: modelContext, isVocabularyOnly: true)
+                clearReviewFlagForKnownWords()
                 dismiss()
             }
         } message: {
@@ -262,6 +269,7 @@ struct VocabReviewContent: View {
         reviewWords = ((try? modelContext.fetch(FetchDescriptor<LearningProgress>(predicate: predicate))) ?? [])
             .compactMap(\.vocabulary).shuffled()
         currentRoundStudyWords = []
+        knownWordIDs = []
         remainingCount = reviewWords.count
     }
 
@@ -330,6 +338,7 @@ struct VocabReviewContent: View {
 struct GrammarReviewContent: View {
     @Environment(AuthenticationManager.self) var authManager
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
 
     @State private var wrongGrammars: [(grammar: Grammar, attempts: Int)] = []
@@ -372,8 +381,15 @@ struct GrammarReviewContent: View {
                 reviewQuizView(question: q)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background((colorScheme == .dark ? BrandTheme.backgroundGradientDark : BrandTheme.backgroundGradient).ignoresSafeArea())
         .toolbar(.hidden, for: .tabBar)
-        .onAppear { loadWrongGrammars(); loadCurrentQuestion() }
+        .onAppear {
+            if wrongGrammars.isEmpty && !isComplete {
+                loadWrongGrammars()
+                loadCurrentQuestion()
+            }
+        }
         .alert("풀지 못한 문제가 있습니다", isPresented: $showUnsolvedAlert) {
             Button("홈으로") {
                 dismiss()
@@ -563,7 +579,7 @@ struct GrammarReviewContent: View {
         }
         let progresses = (try? modelContext.fetch(FetchDescriptor<LearningProgress>(predicate: predicate))) ?? []
         wrongGrammars = progresses.compactMap { p in
-            guard let g = p.grammar else { return nil as (Grammar, Int)? }
+            guard let g = p.grammar, !g.correctExample.isEmpty else { return nil as (Grammar, Int)? }
             return (g, p.incorrectCount)
         }.shuffled()
     }
@@ -577,8 +593,9 @@ struct GrammarReviewContent: View {
         var sentenceWithBlank = sentence
         var correctAnswer = grammar.blankTarget
         if !correctAnswer.isEmpty {
-            sentenceWithBlank = sentence.replacingOccurrences(of: correctAnswer, with: "___")
-        } else {
+            sentenceWithBlank = QuizViewModel.blankSentence(sentence, target: correctAnswer)
+        }
+        if sentenceWithBlank == sentence {
             let words = sentence.split(separator: " ").map(String.init)
             let skip = Set(["the","a","an","is","are","was","were","in","on","at","to","of","for","and","or","but","by","it","be"])
             let candidates = words.enumerated().filter { $0.element.lowercased().trimmingCharacters(in: .punctuationCharacters).count >= 3 && !skip.contains($0.element.lowercased().trimmingCharacters(in: .punctuationCharacters)) }
@@ -589,11 +606,19 @@ struct GrammarReviewContent: View {
             }
         }
 
-        var distractors = grammar.distractors.components(separatedBy: ",")
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty && $0 != correctAnswer }
-        while distractors.count < 3 {
-            distractors.append(["however","therefore","although","moreover"].randomElement() ?? "however")
+        var seenOptions = Set<String>([correctAnswer.lowercased()])
+        var distractors: [String] = []
+        for raw in grammar.distractors.components(separatedBy: ",") {
+            let d = raw.trimmingCharacters(in: .whitespaces)
+            if !d.isEmpty && seenOptions.insert(d.lowercased()).inserted {
+                distractors.append(d)
+            }
+        }
+        for fallback in ["however", "therefore", "although", "moreover", "consequently", "nevertheless"].shuffled() {
+            guard distractors.count < 3 else { break }
+            if seenOptions.insert(fallback.lowercased()).inserted {
+                distractors.append(fallback)
+            }
         }
         var options = [correctAnswer] + Array(distractors.prefix(3))
         options.shuffle()
@@ -617,6 +642,7 @@ struct GrammarReviewContent: View {
         if let progress = try? modelContext.fetch(FetchDescriptor<LearningProgress>(predicate: predicate)).first {
             progress.markedForReview = false
             progress.correctCount += 1
+            try? modelContext.save()
         }
     }
 
@@ -631,6 +657,7 @@ struct GrammarReviewContent: View {
             if currentIndex < wrongGrammars.count {
                 wrongGrammars[currentIndex].attempts = progress.incorrectCount
             }
+            try? modelContext.save()
         }
     }
 }

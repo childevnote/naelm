@@ -21,9 +21,14 @@ final class NotificationService {
 
     private let center = UNUserNotificationCenter.current()
 
+    /// 사용자 알림 설정 키 (SettingsView 토글과 공유)
+    static let dailyReminderEnabledKey = "dailyReminderEnabled"
+
     /// 일일 알림 식별자 (취소 시 사용)
     private let morningReminderIdentifier = "naelm.daily.reminder.morning"
     private let eveningReminderIdentifier = "naelm.daily.reminder.evening"
+    private let recurringMorningIdentifier = "naelm.daily.reminder.recurring.morning"
+    private let recurringEveningIdentifier = "naelm.daily.reminder.recurring.evening"
 
     /// 하위 호환용 — 기존 단일 식별자 (제거 대상)
     private let dailyReminderIdentifier = "naelm.daily.reminder"
@@ -47,13 +52,20 @@ final class NotificationService {
 
     // MARK: - 일일 학습 알림 예약
 
-    /// 오늘의 학습(단어 또는 문법)이 미완료인 경우 08시, 20시 두 번 알림을 예약합니다.
-    /// 이미 두 가지 모두 완료된 경우 예약된 알림을 취소합니다.
+    /// 사용자가 알림을 켠 경우:
+    /// - 오늘 남은 미래 시간대(08시/20시)에는 현재 완료 상태에 맞춘 단발 알림 예약
+    /// - 내일 이후에는 일반 반복 안내 알림 대신 오늘 미완료 상태가 다음 날로 넘어가지 않도록 날짜를 명시하여 예약
     func scheduleDailyReminderIfNeeded(
         vocabCompleted: Bool,
         grammarCompleted: Bool,
         reminderHour: Int = 20
     ) async {
+        let isEnabled = UserDefaults.standard.object(forKey: Self.dailyReminderEnabledKey) as? Bool ?? true
+        guard isEnabled else {
+            cancelDailyReminder()
+            return
+        }
+
         // 권한 상태 확인
         let settings = await center.notificationSettings()
         guard settings.authorizationStatus == .authorized ||
@@ -62,54 +74,70 @@ final class NotificationService {
             return
         }
 
-        // 두 가지 모두 완료된 경우 모든 알림 취소
-        if vocabCompleted && grammarCompleted {
-            cancelDailyReminder()
-            return
-        }
+        cancelDailyReminder()
 
-        // 알림 메시지 구성
-        let body: String
-        switch (vocabCompleted, grammarCompleted) {
-        case (false, false):
-            body = "오늘 단어와 문법 학습이 아직 남아 있어요! 지금 시작해볼까요? 📚"
-        case (true, false):
-            body = "단어 학습은 완료했네요! 문법 퀴즈도 도전해보세요 ✏️"
-        case (false, true):
-            body = "문법 퀴즈는 완료했네요! 오늘의 단어 학습도 해볼까요? 📖"
-        default:
-            return
-        }
-
-        // 08시, 20시 두 번 예약
-        let schedule: [(id: String, hour: Int)] = [
+        let calendar = Calendar.current
+        let now = Date()
+        let today = calendar.startOfDay(for: now)
+        let todayHours: [(id: String, hour: Int)] = [
             (morningReminderIdentifier, 8),
-            (eveningReminderIdentifier, 20)
+            (eveningReminderIdentifier, reminderHour)
         ]
 
-        center.removePendingNotificationRequests(
-            withIdentifiers: [morningReminderIdentifier, eveningReminderIdentifier, dailyReminderIdentifier]
-        )
+        // 1) 오늘 미완료 시, 아직 지나지 않은 오늘 시간대에만 상태 맞춤 알림 예약
+        if !(vocabCompleted && grammarCompleted) {
+            let body: String
+            switch (vocabCompleted, grammarCompleted) {
+            case (false, false):
+                body = "오늘 단어와 문법 학습이 아직 남아 있어요! 지금 시작해볼까요? 📚"
+            case (true, false):
+                body = "단어 학습은 완료했네요! 문법 퀴즈도 도전해보세요 ✏️"
+            case (false, true):
+                body = "문법 퀴즈는 완료했네요! 오늘의 단어 학습도 해볼까요? 📖"
+            default:
+                body = "오늘의 토익 학습을 시작해볼까요? 📚"
+            }
 
-        for item in schedule {
-            let content = UNMutableNotificationContent()
-            content.title = "Naelm — 오늘의 학습"
-            content.body = body
-            content.sound = .default
-            content.badge = 1
+            for item in todayHours {
+                var components = calendar.dateComponents([.year, .month, .day], from: today)
+                components.hour = item.hour
+                components.minute = 0
+                guard let fireDate = calendar.date(from: components), fireDate > now else {
+                    continue
+                }
 
-            var dateComponents = DateComponents()
-            dateComponents.hour = item.hour
-            dateComponents.minute = 0
+                let content = UNMutableNotificationContent()
+                content.title = "Naelm — 오늘의 학습"
+                content.body = body
+                content.sound = .default
+                content.badge = 1
 
-            let trigger = UNCalendarNotificationTrigger(dateMatching: dateComponents, repeats: false)
-            let request = UNNotificationRequest(identifier: item.id, content: content, trigger: trigger)
+                let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
+                let request = UNNotificationRequest(identifier: item.id, content: content, trigger: trigger)
+                try? await center.add(request)
+            }
+        }
 
-            do {
-                try await center.add(request)
-                AppLogger.session.info("일일 학습 알림 예약 완료 (\(item.hour)시)")
-            } catch {
-                AppLogger.session.error("알림 예약 실패 (\(item.hour)시): \(error)")
+        // 2) 내일 아침/저녁 일반 학습 리마인더 예약 (어제 부분완료 메시지 오발송 방지)
+        if let tomorrow = calendar.date(byAdding: .day, value: 1, to: today) {
+            let tomorrowHours: [(id: String, hour: Int)] = [
+                (recurringMorningIdentifier, 8),
+                (recurringEveningIdentifier, reminderHour)
+            ]
+            for item in tomorrowHours {
+                var components = calendar.dateComponents([.year, .month, .day], from: tomorrow)
+                components.hour = item.hour
+                components.minute = 0
+
+                let content = UNMutableNotificationContent()
+                content.title = "Naelm — 오늘의 학습"
+                content.body = "오늘의 단어와 문법 학습을 시작해볼까요? 📚"
+                content.sound = .default
+                content.badge = 1
+
+                let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
+                let request = UNNotificationRequest(identifier: item.id, content: content, trigger: trigger)
+                try? await center.add(request)
             }
         }
     }
@@ -119,7 +147,13 @@ final class NotificationService {
     /// 예약된 모든 일일 학습 알림을 취소합니다.
     func cancelDailyReminder() {
         center.removePendingNotificationRequests(
-            withIdentifiers: [morningReminderIdentifier, eveningReminderIdentifier, dailyReminderIdentifier]
+            withIdentifiers: [
+                morningReminderIdentifier,
+                eveningReminderIdentifier,
+                recurringMorningIdentifier,
+                recurringEveningIdentifier,
+                dailyReminderIdentifier
+            ]
         )
         AppLogger.session.info("일일 학습 알림 취소됨")
     }

@@ -57,7 +57,8 @@ final class SpacedRepetitionService {
         quality: Int,
         currentInterval: Int,
         currentRepetitions: Int,
-        currentEaseFactor: Double
+        currentEaseFactor: Double,
+        now: Date = Date()
     ) -> SM2Result {
         // quality를 0–5 범위로 클램핑
         let q = min(max(quality, 0), 5)
@@ -103,13 +104,13 @@ final class SpacedRepetitionService {
         let nextDate: Date
         if newInterval == 0 {
             // 실패한 경우: 10분 후 재복습 (같은 세션 내)
-            nextDate = Date().addingTimeInterval(10 * 60)
+            nextDate = now.addingTimeInterval(10 * 60)
         } else {
             nextDate = Calendar.current.date(
                 byAdding: .day,
                 value: newInterval,
-                to: Date()
-            ) ?? Date()
+                to: now
+            ) ?? now
         }
 
         return SM2Result(
@@ -262,11 +263,10 @@ final class SpacedRepetitionService {
             let masteredWordIDs = Set(existingProgresses.filter(\.isMastered).compactMap { $0.vocabulary?.wordID })
             let studiedWordIDs = Set(existingProgresses.compactMap { $0.vocabulary?.wordID })
 
-            // 전체 단어에서 숙달된 것을 제외하고 아직 학습하지 않은 것만 필터링
-            var allDescriptor = FetchDescriptor<Vocabulary>(
+            // 전체 단어에서 숙달된 것과 이미 학습한 것을 필터링 (fetchLimit 제거 — 100단어 초과 후 빈 덱 방지)
+            let allDescriptor = FetchDescriptor<Vocabulary>(
                 sortBy: [SortDescriptor(\.frequencyLevel)]
             )
-            allDescriptor.fetchLimit = max(limit * 5, 100)
 
             let allVocab = try context.fetch(allDescriptor)
             let newVocab = allVocab.filter { !studiedWordIDs.contains($0.wordID) && !masteredWordIDs.contains($0.wordID) }
@@ -324,7 +324,13 @@ final class SpacedRepetitionService {
                 return existing
             }
         } catch {
-            AppLogger.srs.warning("Fetch error: \(error)")
+            AppLogger.srs.error("Fetch error in fetchOrCreateProgress (returning transient instance to avoid duplicates): \(error)")
+            return LearningProgress(
+                userID: userID,
+                itemType: itemType,
+                vocabulary: vocabulary,
+                grammar: grammar
+            )
         }
 
         // 기존 기록 없음 → 새로 생성
@@ -390,15 +396,18 @@ final class SpacedRepetitionService {
         if daysSince > 90 {
             progress.easeFactor = 1.3
             progress.repetitions = 0
+            progress.interval = 0
             progress.streak = 0
             progress.isMastered = false
         } else if daysSince > 60 {
             progress.easeFactor = max(1.3, progress.easeFactor * 0.70)
             progress.repetitions = max(0, progress.repetitions - 2)
+            progress.interval = max(1, Int(Double(progress.interval) * 0.25))
         } else {
             // 31 – 60일
             progress.easeFactor = max(1.3, progress.easeFactor * 0.85)
             progress.repetitions = max(0, progress.repetitions - 1)
+            progress.interval = max(1, Int(Double(progress.interval) * 0.5))
         }
     }
 }

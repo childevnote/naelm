@@ -24,7 +24,7 @@ struct SwipeableCardStack<Item: Identifiable, CardContent: View>: View {
     let onSwiped: (Item, SwipeDirection) -> Void
     let onAllSwiped: () -> Void
     let cardContent: (Item) -> CardContent
-    @Binding var externalSwipeTrigger: UUID
+    private var externalSwipeTrigger: Binding<UUID>?
     var bookmarkContent: ((Item) -> AnyView)? = nil
 
     // MARK: - State
@@ -45,14 +45,14 @@ struct SwipeableCardStack<Item: Identifiable, CardContent: View>: View {
 
     init(
         items: [Item],
-        externalSwipeTrigger: Binding<UUID> = .constant(UUID()),
+        externalSwipeTrigger: Binding<UUID>? = nil,
         onSwiped: @escaping (Item, SwipeDirection) -> Void,
         onAllSwiped: @escaping () -> Void,
         bookmarkContent: ((Item) -> AnyView)? = nil,
         @ViewBuilder cardContent: @escaping (Item) -> CardContent
     ) {
         self.items = items
-        self._externalSwipeTrigger = externalSwipeTrigger
+        self.externalSwipeTrigger = externalSwipeTrigger
         self.onSwiped = onSwiped
         self.onAllSwiped = onAllSwiped
         self.bookmarkContent = bookmarkContent
@@ -81,9 +81,9 @@ struct SwipeableCardStack<Item: Identifiable, CardContent: View>: View {
                     isLocked = false
                 }
             }
-            .onChange(of: externalSwipeTrigger) { _, _ in
-                guard !isLocked else { return }
-                performSwipe(direction: .right, fromDrag: false, dragEndX: 0)
+            .onChange(of: externalSwipeTrigger?.wrappedValue) { _, newValue in
+                guard newValue != nil, !isLocked else { return }
+                performSwipe(direction: .right, fromDrag: false)
             }
 
             // ── 저장 버튼 슬롯 (카드 아래, 액션버튼 위) ──────────────
@@ -134,8 +134,6 @@ struct SwipeableCardStack<Item: Identifiable, CardContent: View>: View {
                 .opacity(cardOpacity)
                 .gesture(isLocked ? nil : dragGesture)
                 .allowsHitTesting(!isLocked)
-                .animation(isDragging ? nil : .interpolatingSpring(stiffness: 300, damping: 28),
-                           value: dragOffset)
         }
     }
 
@@ -170,7 +168,7 @@ struct SwipeableCardStack<Item: Identifiable, CardContent: View>: View {
     private var isDragging: Bool { dragOffset != .zero && !isLocked }
 
     private func makeItemsID() -> String {
-        items.prefix(8).map { "\($0.id)" }.joined()
+        items.map { "\($0.id)" }.joined(separator: ",")
     }
 
     // MARK: - Drag Gesture
@@ -195,7 +193,7 @@ struct SwipeableCardStack<Item: Identifiable, CardContent: View>: View {
                 if abs(dx) > swipeThreshold {
                     let dir: SwipeDirection = dx > 0 ? .right : .left
                     // 손 뗀 위치 그대로 넘김 (되돌리지 않음)
-                    performSwipe(direction: dir, fromDrag: true, dragEndX: dx)
+                    performSwipe(direction: dir, fromDrag: true)
                 } else {
                     // 미달 → 오버레이 + 카드 제자리로
                     withAnimation(.interpolatingSpring(stiffness: 350, damping: 26)) {
@@ -210,13 +208,11 @@ struct SwipeableCardStack<Item: Identifiable, CardContent: View>: View {
 
     // MARK: - Swipe 실행
 
-    private func performSwipe(direction: SwipeDirection, fromDrag: Bool, dragEndX: CGFloat) {
+    private func performSwipe(direction: SwipeDirection, fromDrag: Bool) {
         guard currentIndex < items.count, !isLocked else { return }
         isLocked = true
         overlayDirection = direction
-        HapticManager.shared.playSwipeComplete()
 
-        // ARCH FIX: Replaced nested DispatchQueue.main.asyncAfter with structured Task for memory safety
         if !fromDrag {
             withAnimation(.easeIn(duration: 0.12)) {
                 overlayOpacity = 1.0
@@ -240,11 +236,15 @@ struct SwipeableCardStack<Item: Identifiable, CardContent: View>: View {
 
             let item = items[currentIndex]
             onSwiped(item, direction)
-            currentIndex += 1
 
-            dragOffset = .zero
-            overlayOpacity = 0
-            cardOpacity = 0
+            var transaction = Transaction(animation: nil)
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                currentIndex += 1
+                dragOffset = .zero
+                overlayOpacity = 0
+                cardOpacity = 0
+            }
 
             if currentIndex >= items.count {
                 isLocked = false
@@ -263,7 +263,7 @@ struct SwipeableCardStack<Item: Identifiable, CardContent: View>: View {
 
     private var actionButtons: some View {
         HStack(spacing: 12) {
-            Button { performSwipe(direction: .left, fromDrag: false, dragEndX: 0) } label: {
+            Button { performSwipe(direction: .left, fromDrag: false) } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "checkmark.seal.fill").font(.system(size: 20))
                     Text("알고있어요").font(.buttonLabel)
@@ -279,7 +279,7 @@ struct SwipeableCardStack<Item: Identifiable, CardContent: View>: View {
             }
             .disabled(isLocked)
 
-            Button { performSwipe(direction: .right, fromDrag: false, dragEndX: 0) } label: {
+            Button { performSwipe(direction: .right, fromDrag: false) } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "bookmark.fill").font(.system(size: 20))
                     Text("학습할게요").font(.buttonLabel)

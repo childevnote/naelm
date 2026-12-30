@@ -85,7 +85,7 @@ enum TOEICScoreRange: Int, CaseIterable, Codable {
     static func rangesUpTo(target: Int) -> [TOEICScoreRange] {
         let targetRange: TOEICScoreRange
         switch target {
-        case ..<600: targetRange = .below600
+        case ..<600: return [.range600]
         case 600..<700: targetRange = .range600
         case 700..<800: targetRange = .range700
         case 800..<900: targetRange = .range800

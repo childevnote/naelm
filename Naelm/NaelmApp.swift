@@ -76,19 +76,31 @@ struct NaelmApp: App {
                 .environment(authManager)
         }
         .modelContainer(sharedModelContainer)
-        .onChange(of: scenePhase) { newPhase in
+        .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .background {
-                guard let uid = authManager.userID else {
-                    print("[AutoBackup] userID nil, 백업 스킵")
+                guard let uid = authManager.userID,
+                      !uid.hasPrefix("guest_"),
+                      !uid.hasPrefix("dev_user_") else {
                     return
                 }
-                print("[AutoBackup] 앱 백그라운드 진입, 자동 백업 시도 (userID: \(uid))")
-                Task {
+                let container = sharedModelContainer
+                var bgTaskID: UIBackgroundTaskIdentifier = .invalid
+                bgTaskID = UIApplication.shared.beginBackgroundTask(withName: "NaelmAutoBackup") {
+                    UIApplication.shared.endBackgroundTask(bgTaskID)
+                    bgTaskID = .invalid
+                }
+                Task { @MainActor in
+                    defer {
+                        if bgTaskID != .invalid {
+                            UIApplication.shared.endBackgroundTask(bgTaskID)
+                            bgTaskID = .invalid
+                        }
+                    }
                     do {
-                        _ = try await ICloudProgressBackupService.shared.backupProgress(userID: uid, context: sharedModelContainer.mainContext)
-                        print("[AutoBackup] 백업 성공")
+                        _ = try await ICloudProgressBackupService.shared.backupProgress(userID: uid, context: container.mainContext)
+                        AppLogger.data.info("[AutoBackup] 백업 성공")
                     } catch {
-                        print("[AutoBackup] 백업 실패: \(error)")
+                        AppLogger.data.warning("[AutoBackup] 백업 실패: \(error.localizedDescription)")
                     }
                 }
             }
@@ -180,8 +192,9 @@ final class AuthenticationManager {
     func signOut() {
         self.userID = nil
 
-        // Keychain에서 userIdentifier 삭제
+        // Keychain에서 userIdentifier 및 authorizationCode 삭제
         KeychainHelper.delete(key: KeychainHelper.userIDKey)
+        KeychainHelper.delete(key: KeychainHelper.authCodeKey)
         AppLogger.auth.info("Signed out")
     }
 
@@ -189,7 +202,9 @@ final class AuthenticationManager {
     func signInAsGuest(guestID: String) {
         self.userID = guestID
         KeychainHelper.save(key: KeychainHelper.userIDKey, value: guestID)
-        UserDefaults.standard.set(guestID, forKey: Self.guestIDDefaultsKey)
+        if guestID.hasPrefix("guest_") {
+            UserDefaults.standard.set(guestID, forKey: Self.guestIDDefaultsKey)
+        }
         AppLogger.auth.info("Signed in as guest")
     }
 
@@ -248,9 +263,14 @@ final class AuthenticationManager {
                     AppLogger.auth.info("Restored session")
 
                 case .revoked, .notFound:
+                    guard error == nil else {
+                        AppLogger.auth.warning("Credential state check error; keeping saved session: \(error!.localizedDescription)")
+                        return
+                    }
                     // 사용자가 Apple ID 설정에서 앱 권한을 취소했거나 찾을 수 없음
                     self.userID = nil
                     KeychainHelper.delete(key: KeychainHelper.userIDKey)
+                    KeychainHelper.delete(key: KeychainHelper.authCodeKey)
                     AppLogger.auth.warning("Credential revoked or not found. Signed out.")
 
                 case .transferred:
@@ -271,7 +291,7 @@ final class AuthenticationManager {
 /// 인증 상태에 따라 로그인 화면 또는 메인 대시보드를 표시합니다.
 struct RootView: View {
     @Environment(\.modelContext) private var modelContext
-    @State private var authManager = AuthenticationManager()
+    @Environment(AuthenticationManager.self) private var authManager
     @AppStorage("appearanceMode") private var appearanceMode: Int = 0
 
     @State private var isDataLoaded = false
@@ -279,6 +299,11 @@ struct RootView: View {
     @State private var showDataLoadError = false
 
     private var colorSchemeOverride: ColorScheme? {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-ui-test-dark-mode") {
+            return .dark
+        }
+        #endif
         switch appearanceMode {
         case 1: return .light
         case 2: return .dark
@@ -289,8 +314,8 @@ struct RootView: View {
     var body: some View {
         ZStack {
             Group {
-                if authManager.isAuthenticated {
-                    if authManager.needsOnboarding {
+                if let uid = authManager.userID {
+                    if authManager.needsOnboarding || !isOnboardingComplete(userID: uid) {
                         OnboardingView(onComplete: {
                             authManager.needsOnboarding = false
                         })
@@ -331,7 +356,6 @@ struct RootView: View {
                 #endif
                 isDataLoaded = true
             }
-            await NotificationService.shared.requestPermissionIfNeeded()
             try? await UNUserNotificationCenter.current().setBadgeCount(0)
         }
         .alert("데이터 로드 오류", isPresented: $showDataLoadError) {
@@ -363,12 +387,20 @@ struct RootView: View {
         let predicate = #Predicate<UserProfile> { $0.userID == userID }
         let descriptor = FetchDescriptor<UserProfile>(predicate: predicate)
         guard let profile = try? modelContext.fetch(descriptor).first else { return false }
-        if profile.hasCompletedOnboarding { return true }
-        return !profile.nickname.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return profile.hasCompletedOnboarding
     }
 
     private func applyPendingNameIfNeeded(userID: String) {
-        _ = userID
+        guard let pending = authManager.pendingGuestName?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !pending.isEmpty else { return }
+        let predicate = #Predicate<UserProfile> { $0.userID == userID }
+        if let profile = try? modelContext.fetch(FetchDescriptor<UserProfile>(predicate: predicate)).first,
+           profile.nickname.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            profile.nickname = String(pending.prefix(10))
+            profile.hasExplicitlySetNickname = true
+            try? modelContext.save()
+            authManager.pendingGuestName = nil
+        }
     }
 }
 
@@ -435,7 +467,7 @@ struct SignInView: View {
                         .font(.system(size: 46, weight: .bold, design: .rounded))
                         .foregroundStyle(
                             LinearGradient(
-                                colors: [AppPalette.forest, AppPalette.leaf],
+                                colors: [AppColor.primary, AppPalette.leaf],
                                 startPoint: .leading, endPoint: .trailing
                             )
                         )
@@ -502,12 +534,12 @@ struct SignInView: View {
                             Text("게스트로 시작")
                         }
                         .font(.pretendardMedium(15))
-                        .foregroundStyle(AppPalette.forest)
+                        .foregroundStyle(AppColor.primary)
                         .frame(maxWidth: 320)
                         .padding(.vertical, 13)
                         .background(
                             RoundedRectangle(cornerRadius: 14)
-                                .stroke(AppPalette.forest.opacity(0.45), lineWidth: 1.5)
+                                .stroke(AppColor.primary.opacity(0.6), lineWidth: 1.5)
                         )
                     }
                     .sheet(isPresented: $showGuestNameSheet) {
@@ -585,11 +617,12 @@ struct MainDashboardView: View {
     @Environment(AuthenticationManager.self) var authManager
     @Environment(\.modelContext) private var modelContext
     @State private var selectedTab: Int = 0
+    @State private var pendingLaunchAction: DashboardLaunchAction? = nil
 
     var body: some View {
         ZStack {
             TabView(selection: $selectedTab) {
-                DashboardView()
+                DashboardView(pendingLaunchAction: $pendingLaunchAction)
                     .environment(authManager)
                     .tabItem { Label("홈", systemImage: "house.fill") }
                     .tag(0)
@@ -609,12 +642,21 @@ struct MainDashboardView: View {
                     .tabItem { Label("마이", systemImage: "person.fill") }
                     .tag(3)
             }
-            .tint(AppPalette.forest)
+            .tint(AppColor.primary)
+        }
+        .onOpenURL { url in
+            guard let action = DashboardLaunchAction(url: url) else { return }
+            selectedTab = 0
+            pendingLaunchAction = action
         }
         .task {
+            // 온보딩 완료 후 메인 진입 시점에 알림 권한 요청
+            await NotificationService.shared.requestPermissionIfNeeded()
+
             // 앱 실행 시 Public Profile/친구요청 상태 동기화
             guard let userID = authManager.userID,
-                  !userID.hasPrefix("guest_") else { return }
+                  !userID.hasPrefix("guest_"),
+                  !userID.hasPrefix("dev_user_") else { return }
             let predicate = #Predicate<UserProfile> { $0.userID == userID }
             let descriptor = FetchDescriptor<UserProfile>(predicate: predicate)
             guard let profile = try? modelContext.fetch(descriptor).first,
@@ -622,9 +664,7 @@ struct MainDashboardView: View {
                 AppLogger.friend.warning("[Dashboard.task] 로컬 UserProfile 없음 또는 닉네임 비어있음")
                 return
             }
-            profile.isPublicProfileRegistered = true
-            try? modelContext.save()
-            FriendSyncService.shared.syncPublicProfileIfNeeded(userID: userID, context: modelContext)
+            await FriendSyncService.shared.syncPublicProfile(userID: userID, context: modelContext)
         }
     }
 }
@@ -657,7 +697,7 @@ struct GuestNameInputView: View {
 
             Image(systemName: "person.crop.circle")
                 .font(.system(size: 56))
-                .foregroundStyle(AppPalette.forest)
+                .foregroundStyle(AppColor.primary)
 
             VStack(spacing: 8) {
                 Text("이름을 입력해주세요")

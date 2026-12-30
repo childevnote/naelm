@@ -32,26 +32,37 @@ final class KeychainHelper {
     // MARK: - Save
 
     /// Keychain에 문자열 값을 저장합니다.
-    /// 이미 같은 키가 있으면 업데이트합니다.
+    /// 이미 같은 키가 있으면 원자적으로 업데이트합니다.
     @discardableResult
     static func save(key: String, value: String) -> Bool {
         guard let data = value.data(using: .utf8) else { return false }
 
-        // 기존 항목 삭제 (upsert 패턴)
-        delete(key: key)
-
-        let query: [String: Any] = [
+        let baseQuery: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: key,
-            kSecValueData as String: data,
-            // ARCH FIX: ThisDeviceOnly prevents keychain items from being restored to a different device via backup
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
         ]
 
-        let status = SecItemAdd(query as CFDictionary, nil)
+        var addQuery = baseQuery
+        addQuery[kSecValueData as String] = data
+        // ARCH FIX: ThisDeviceOnly prevents keychain items from being restored to a different device via backup
+        addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
 
-        if status == errSecSuccess {
+        let status = SecItemAdd(addQuery as CFDictionary, nil)
+
+        if status == errSecDuplicateItem {
+            let attributesToUpdate: [String: Any] = [
+                kSecValueData as String: data,
+                kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+            ]
+            let updateStatus = SecItemUpdate(baseQuery as CFDictionary, attributesToUpdate as CFDictionary)
+            if updateStatus == errSecSuccess {
+                AppLogger.keychain.debug("Updated key: \(key)")
+                return true
+            }
+            AppLogger.keychain.error("Update failed for key: \(key), status: \(updateStatus)")
+            return false
+        } else if status == errSecSuccess {
             AppLogger.keychain.debug("Saved key: \(key)")
             return true
         } else {

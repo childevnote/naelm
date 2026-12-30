@@ -28,27 +28,29 @@ struct DashboardGreetingBannerView: View {
                     if totalDaysStudied > 0 {
                         Text("학습 \(totalDaysStudied)일 만에 \(totalWordsStudied)개의 단어를 학습했어요!")
                             .font(.pretendardSemiBold(14))
-                            .foregroundStyle(AppPalette.forest)
+                            .foregroundStyle(AppColor.primary)
+                            .fixedSize(horizontal: false, vertical: true)
                     } else {
                         Text("오늘부터 토익 학습을 시작해보세요!")
                             .font(.pretendardSemiBold(14))
-                            .foregroundStyle(AppPalette.forest)
+                            .foregroundStyle(AppColor.primary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 .padding(.leading, 14)
                 .padding(.vertical, 14)
                 Spacer()
-                Color.clear.frame(width: 90)
+                Color.clear.frame(width: 96)
             }
         }
-        .frame(height: 40)
+        .frame(minHeight: 56)
         .overlay(alignment: .topTrailing) {
             Image("NaelmHome")
                 .resizable()
                 .aspectRatio(contentMode: .fit)
-                .frame(width: 120, height: 120)
+                .frame(width: 108, height: 108)
                 .shadow(color: .black.opacity(0.18), radius: 10, x: 2, y: 5)
-                .offset(x: 10, y: -65)
+                .offset(x: 6, y: -44)
         }
     }
 }
@@ -62,7 +64,7 @@ struct DashboardTopSectionView: View {
             VStack(spacing: 2) {
                 Text("\(streak)")
                     .font(.dashboardNumber)
-                    .foregroundStyle(AppPalette.forest)
+                    .foregroundStyle(AppColor.primary)
                 Text("연속 학습")
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -119,7 +121,7 @@ struct GrassChartView: View {
                                 .fill(grassColorProportional(xp: xp, maxXP: maxXP))
                                 .aspectRatio(1, contentMode: .fit)
                                 .overlay(
-                                    isToday ? RoundedRectangle(cornerRadius: 3).stroke(AppPalette.forest, lineWidth: 1.5) : nil
+                                    isToday ? RoundedRectangle(cornerRadius: 3).stroke(AppColor.primary, lineWidth: 1.5) : nil
                                 )
                         }
                     }
@@ -137,6 +139,7 @@ struct GrassChartView: View {
 }
 
 struct TodayLearningSectionView: View {
+    @Environment(\.colorScheme) private var colorScheme
     let dueVocabCount: Int
     let dueGrammarCount: Int
     let todayWordsStudied: Int
@@ -168,12 +171,13 @@ struct TodayLearningSectionView: View {
                 TodayTaskRowView(
                     icon: "arrow.clockwise", label: "복습 대기",
                     progress: "\(totalDue)개",
-                    color: .orange,
+                    color: AppPalette.warning,
                     subtitle: "단어 \(dueVocabCount)개 / 문법 \(dueGrammarCount)개",
                     isCompleted: false
                 )
             }
             .buttonStyle(.plain)
+            .accessibilityIdentifier("dashboard_review_button")
 
             Button {
                 onVocabTap(vocabCompleted)
@@ -181,12 +185,13 @@ struct TodayLearningSectionView: View {
                 TodayTaskRowView(
                     icon: "character.book.closed", label: "단어",
                     progress: vocabCompleted ? "완료!" : "\(todayWordsStudied)/\(dailyVocabGoal)개",
-                    color: vocabCompleted ? AppPalette.mint : AppPalette.forest,
+                    color: vocabCompleted ? AppPalette.mint : AppColor.primary,
                     subtitle: vocabCompleted ? "오늘 목표 달성! 내일 다시 만나요" : "탭하여 단어 학습 시작",
                     isCompleted: vocabCompleted
                 )
             }
             .buttonStyle(.plain)
+            .accessibilityIdentifier("dashboard_vocab_button")
 
             Button {
                 onGrammarTap(grammarCompleted)
@@ -194,12 +199,13 @@ struct TodayLearningSectionView: View {
                 TodayTaskRowView(
                     icon: "text.book.closed", label: "문법",
                     progress: grammarCompleted ? "완료!" : "\(todayGrammarStudied)/\(dailyGrammarGoal)개",
-                    color: grammarCompleted ? AppPalette.mint : AppPalette.grammarBrown,
+                    color: grammarCompleted ? AppPalette.mint : AppColor.grammarAccent(scheme: colorScheme),
                     subtitle: grammarCompleted ? "오늘 목표 달성! 내일 다시 만나요" : "탭하여 문법 퀴즈 시작",
                     isCompleted: grammarCompleted
                 )
             }
             .buttonStyle(.plain)
+            .accessibilityIdentifier("dashboard_grammar_button")
         }
         .padding(16)
         .background(
@@ -286,7 +292,7 @@ struct WeeklyChartSectionView: View {
                 if let sel = selectedWeekDay {
                     Text("\(sel.weekdayShort) \(sel.xpEarned) XP")
                         .font(.pretendardBold(13))
-                        .foregroundStyle(AppPalette.forest)
+                        .foregroundStyle(AppColor.primary)
                         .transition(.opacity.combined(with: .scale))
                 }
             }
@@ -295,8 +301,8 @@ struct WeeklyChartSectionView: View {
                     VStack(spacing: 4) {
                         if selectedWeekDay?.id == day.id && day.xpEarned > 0 {
                             Text("\(day.xpEarned)")
-                                .font(.pretendard(9)).fontWeight(.bold)
-                                .foregroundStyle(AppPalette.forest)
+                                .font(.pretendardBold(9))
+                                .foregroundStyle(AppColor.primary)
                                 .transition(.opacity.combined(with: .move(edge: .top)))
                         } else {
                             Text(" ").font(.pretendard(9))
@@ -307,9 +313,8 @@ struct WeeklyChartSectionView: View {
                                   : (day.goalMet ? AppPalette.mint : (day.xpEarned > 0 ? AppPalette.leaf : Color.gray.opacity(0.2))))
                             .frame(width: 30, height: barHeight(xp: day.xpEarned))
                         Text(day.weekdayShort)
-                            .font(.pretendard(10))
+                            .font(Calendar.current.isDateInToday(day.date) ? .pretendardBold(10) : .pretendard(10))
                             .foregroundStyle(Calendar.current.isDateInToday(day.date) ? .primary : .secondary)
-                            .fontWeight(Calendar.current.isDateInToday(day.date) ? .bold : .regular)
                         if day.goalMet {
                             Image(systemName: "checkmark.circle.fill")
                                 .font(.system(size: 10)).foregroundStyle(AppPalette.mint)

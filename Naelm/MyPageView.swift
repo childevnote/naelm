@@ -94,40 +94,45 @@ struct MyPageView: View {
 
                     if selectedMyPageTab == .profile {
                         // ── 내 정보 탭 콘텐츠 ──────────────────────────
-                        MyPageHeaderView(
-                            nickname: profile?.nickname ?? "",
-                            encouragement: Self.encouragements[dailyEncouragementIndex]
-                        )
-                        ProfileCardView(profile: profile, streak: streak, totalXP: totalXP)
-                        GoalSectionView(profile: profile) {
-                            if let p = profile {
-                                selectedTargetScore = p.targetScore
+                        VStack(spacing: 20) {
+                            MyPageHeaderView(
+                                nickname: profile?.nickname ?? "",
+                                encouragement: Self.encouragements[dailyEncouragementIndex]
+                            )
+                            ProfileCardView(profile: profile, streak: streak, totalXP: totalXP)
+                            GoalSectionView(profile: profile) {
+                                if let p = profile {
+                                    selectedTargetScore = p.targetScore
+                                }
+                                showTargetScorePicker = true
                             }
-                            showTargetScorePicker = true
+                            QuizCategoryChartView(
+                                categoryCorrect: categoryCorrect,
+                                categoryIncorrect: categoryIncorrect
+                            )
                         }
-                        QuizCategoryChartView(
-                            categoryCorrect: categoryCorrect,
-                            categoryIncorrect: categoryIncorrect
-                        )
-                        timerSettings
+                        .padding(.horizontal, 16)
                     } else {
                         // ── 친구 탭 콘텐츠 ────────────────────────────
                         FriendTabView(showNicknameSetup: $showNicknameSetup)
                             .environment(authManager)
                             .onAppear {
-                                // 친구 탭 진입 시 닉네임 미설정 확인
                                 checkNicknameSetup()
                             }
                     }
                 }
-                .padding(.horizontal, selectedMyPageTab == .profile ? 16 : 0)
                 .padding(.bottom, 16)
             }
             .background(AppGradient.background(scheme: colorScheme).ignoresSafeArea())
             .navigationTitle("마이페이지")
             .navigationBarTitleDisplayMode(.inline)
+            .refreshable {
+                loadData()
+                if let myID = authManager.userID, !myID.hasPrefix("guest_"), !myID.hasPrefix("dev_user_") {
+                    await FriendSyncService.shared.syncFriendRelationships(userID: myID, context: modelContext)
+                }
+            }
             .onAppear {
-                // 첫 렌더링 완료 후 무거운 데이터 로드 → 진입 딜레이 제거
                 DispatchQueue.main.async { loadData() }
             }
             .sheet(isPresented: $showTargetScorePicker) {
@@ -143,6 +148,7 @@ struct MyPageView: View {
             .sheet(isPresented: $showNicknameSetup) {
                 NicknameSetupView { _ in
                     showNicknameSetup = false
+                    viewModel?.loadData()
                 }
                 .environment(authManager)
                 .presentationDetents([.medium, .large])

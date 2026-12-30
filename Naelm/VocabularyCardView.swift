@@ -15,7 +15,13 @@ struct VocabularyCardView: View {
     @State private var isFlipped: Bool = false
     @Environment(\.colorScheme) private var colorScheme
 
-    private let cardHeight: CGFloat = 460
+    // 작은 화면(iPhone SE 등)에서도 액션 버튼이 잘리지 않도록 적응형 높이 사용
+    private var cardHeight: CGFloat {
+        let screenHeight = UIScreen.main.bounds.height
+        if screenHeight <= 680 { return 360 }
+        if screenHeight <= 760 { return 410 }
+        return 450
+    }
 
     // meanings 배열 정렬 (order 순서대로)
     private var sortedMeanings: [VocabularyMeaning] {
@@ -60,6 +66,8 @@ struct VocabularyCardView: View {
             VStack(spacing: 16) {
                 Text(vocabulary.english)
                     .font(.cardWordTitle)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
                     .foregroundStyle(.primary)
                     .multilineTextAlignment(.center)
                 if !vocabulary.pronunciation.isEmpty {
@@ -73,9 +81,9 @@ struct VocabularyCardView: View {
                         ForEach(posList, id: \.self) { pos in
                             Text(pos)
                                 .font(.badge)
-                                .foregroundStyle(BrandTheme.accent)
+                                .foregroundStyle(AppColor.primary)
                                 .padding(.horizontal, 12).padding(.vertical, 4)
-                                .background(BrandTheme.accent.opacity(0.12))
+                                .background(AppColor.primary.opacity(0.14))
                                 .clipShape(Capsule())
                         }
                     }
@@ -114,7 +122,6 @@ struct VocabularyCardView: View {
                 .padding(.horizontal, 24)
                 .padding(.vertical, 12)
             }
-            .scrollDisabled(true)
             Spacer(minLength: 8)
             HStack(spacing: 20) {
                 HStack(spacing: 4) {
@@ -150,9 +157,9 @@ struct VocabularyCardView: View {
                 ForEach(parts, id: \.self) { pos in
                     Text(pos)
                         .font(.badge)
-                        .foregroundStyle(BrandTheme.accent)
+                        .foregroundStyle(AppColor.primary)
                         .padding(.horizontal, 8).padding(.vertical, 2)
-                        .background(BrandTheme.accent.opacity(0.12))
+                        .background(AppColor.primary.opacity(0.14))
                         .clipShape(Capsule())
                 }
             }
@@ -192,9 +199,9 @@ struct VocabularyCardView: View {
                 if !meaning.pos.isEmpty {
                     Text(meaning.pos)
                         .font(.badge)
-                        .foregroundStyle(BrandTheme.accent)
+                        .foregroundStyle(AppColor.primary)
                         .padding(.horizontal, 8).padding(.vertical, 2)
-                        .background(BrandTheme.accent.opacity(0.12))
+                        .background(AppColor.primary.opacity(0.14))
                         .clipShape(Capsule())
                 }
                 Text(meaning.korean)

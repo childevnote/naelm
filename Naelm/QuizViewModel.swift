@@ -76,7 +76,7 @@ final class QuizViewModel {
 
     // MARK: - Load Quiz
 
-    func loadQuiz(userID: String, context: ModelContext, targetScore: Int = 700) {
+    func loadQuiz(userID: String, context: ModelContext, targetScore: Int = 700, questionCount: Int? = nil) {
         isLoading = true
         isQuizComplete = false
         currentIndex = 0
@@ -85,9 +85,11 @@ final class QuizViewModel {
         isAnswerRevealed = false
         questionStartTime = Date()
 
-        // 사용자 프로필에서 수준 로드
+        // 사용자 프로필에서 수준 & 일일 문법 목표 로드
         let profilePred = #Predicate<UserProfile> { $0.userID == userID }
-        let estimatedLevel = (try? context.fetch(FetchDescriptor<UserProfile>(predicate: profilePred)).first?.estimatedLevel) ?? 2
+        let profile = try? context.fetch(FetchDescriptor<UserProfile>(predicate: profilePred)).first
+        let estimatedLevel = profile?.estimatedLevel ?? 2
+        let dailyGoal = profile?.dailyGrammarGoal ?? 10
 
         let targetLevels = TOEICScoreRange.frequencyLevels(forTarget: targetScore)
 
@@ -106,7 +108,7 @@ final class QuizViewModel {
         // 비숙달 문법만
         let nonMastered = allGrammar.filter { !masteredIDs.contains($0.grammarID) }
 
-        let totalQuiz = 10
+        let totalQuiz = max(1, questionCount ?? dailyGoal)
 
         // ── SRS 복습 우선 편입 (최대 30%) ──
         let srsReview = SpacedRepetitionService.fetchDueGrammar(userID: userID, context: context)
@@ -115,7 +117,7 @@ final class QuizViewModel {
         let srsItems = Array(srsReview.prefix(srsSlot))
         let srsIDs = Set(srsItems.map(\.grammarID))
 
-        // ── 워밍업 (첫 1~2문제: difficultyLevel=1) ──
+        // ── 워밍업 (첫 1문제: difficultyLevel=1) ──
         let warmupCandidates = nonMastered.filter {
             $0.difficultyLevel == 1 && !srsIDs.contains($0.grammarID)
         }.shuffled()
@@ -124,8 +126,8 @@ final class QuizViewModel {
         let warmupIDs = Set(warmupItems.map(\.grammarID))
 
         // ── 메인 덱 (40%/60%) ──
-        let remainSlot = totalQuiz - srsSlot - warmupCount
-        let currentLevelFreq = max(1, estimatedLevel)
+        let remainSlot = max(0, totalQuiz - srsSlot - warmupCount)
+        let currentLevelFreq = CardViewModel.frequencyLevel(fromEstimatedLevel: estimatedLevel)
         let currentLevel = nonMastered.filter {
             $0.difficultyLevel == currentLevelFreq && !srsIDs.contains($0.grammarID) && !warmupIDs.contains($0.grammarID)
         }.shuffled()
@@ -134,18 +136,20 @@ final class QuizViewModel {
             && !srsIDs.contains($0.grammarID) && !warmupIDs.contains($0.grammarID)
         }.shuffled()
 
-        let currentCount = max(1, Int(Double(remainSlot) * 0.4))
-        let targetCount = remainSlot - currentCount
-
         var mainItems: [Grammar] = []
-        mainItems += Array(currentLevel.prefix(currentCount))
-        mainItems += Array(targetLevel.prefix(targetCount))
+        if remainSlot > 0 {
+            let currentCount = min(remainSlot, max(1, Int(Double(remainSlot) * 0.4)))
+            let targetCount = max(0, remainSlot - currentCount)
 
-        // 부족분 보충
-        if mainItems.count < remainSlot {
-            let existing = Set(mainItems.map(\.grammarID)).union(srsIDs).union(warmupIDs)
-            let more = nonMastered.filter { !existing.contains($0.grammarID) }.shuffled()
-            mainItems += Array(more.prefix(remainSlot - mainItems.count))
+            mainItems += Array(currentLevel.prefix(currentCount))
+            mainItems += Array(targetLevel.prefix(targetCount))
+
+            // 부족분 보충
+            if mainItems.count < remainSlot {
+                let existing = Set(mainItems.map(\.grammarID)).union(srsIDs).union(warmupIDs)
+                let more = nonMastered.filter { !existing.contains($0.grammarID) }.shuffled()
+                mainItems += Array(more.prefix(remainSlot - mainItems.count))
+            }
         }
 
         // 최종 조립: 워밍업 → SRS → 메인 (메인만 셔플)
@@ -208,7 +212,8 @@ final class QuizViewModel {
 
     /// 문제를 건너뛰는 공통 로직 (시간 초과 / 모르겠다)
     private func skipQuestion(reason: String, context: ModelContext) {
-        guard let question = currentQuestion else { return }
+        guard !isAnswerRevealed, let question = currentQuestion else { return }
+        isAnswerRevealed = true
         let responseTime = Date().timeIntervalSince(questionStartTime)
         let isTimeout = reason == "(시간 초과)"
         answers.append(QuizAnswer(question: question, selectedAnswer: reason, isCorrect: false))
@@ -236,24 +241,59 @@ final class QuizViewModel {
 
     // MARK: - Question Generation (개선)
 
+    /// 단어 경계(\b) 기준으로 문장 내 첫 번째 매칭만 `___`로 치환합니다. (Pure Function)
+    /// "in", "on", "to", "is" 등 짧은 타깃이 다른 단어 내부(예: meeting → meet___g)를 훼손하는 버그 방지.
+    static func blankSentence(_ sentence: String, target: String) -> String {
+        let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !sentence.isEmpty, !trimmed.isEmpty else { return sentence }
+
+        let escaped = NSRegularExpression.escapedPattern(for: trimmed)
+        let prefixBoundary = trimmed.first.map { $0.isLetter || $0.isNumber || $0 == "_" } == true ? "\\b" : ""
+        let suffixBoundary = trimmed.last.map { $0.isLetter || $0.isNumber || $0 == "_" } == true ? "\\b" : ""
+        let pattern = "\(prefixBoundary)\(escaped)\(suffixBoundary)"
+
+        if let regex = try? NSRegularExpression(pattern: pattern, options: []) {
+            let range = NSRange(sentence.startIndex..., in: sentence)
+            if let match = regex.firstMatch(in: sentence, options: [], range: range),
+               let swiftRange = Range(match.range, in: sentence) {
+                var result = sentence
+                result.replaceSubrange(swiftRange, with: "___")
+                return result
+            }
+        }
+        // 대소문자 무시 재시도
+        if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) {
+            let range = NSRange(sentence.startIndex..., in: sentence)
+            if let match = regex.firstMatch(in: sentence, options: [], range: range),
+               let swiftRange = Range(match.range, in: sentence) {
+                var result = sentence
+                result.replaceSubrange(swiftRange, with: "___")
+                return result
+            }
+        }
+        return sentence
+    }
+
     private func generateQuestion(from grammar: Grammar, allGrammar: [Grammar]) -> QuizQuestion? {
         let sentence = grammar.correctExample
         guard !sentence.isEmpty else { return nil }
 
-        // 1) blankTarget이 JSON에 지정되어 있으면 사용
+        // 1) blankTarget이 JSON에 지정되어 있으면 단어 경계 정규식으로 치환
         if !grammar.blankTarget.isEmpty {
-            let sentenceWithBlank = sentence.replacingOccurrences(of: grammar.blankTarget, with: "___")
-            // 문장에 blankTarget이 실제로 있는지 확인
+            let sentenceWithBlank = Self.blankSentence(sentence, target: grammar.blankTarget)
             if sentenceWithBlank != sentence {
                 let correctAnswer = grammar.blankTarget
 
-                // distractors가 지정되어 있으면 사용
+                // distractors 중복 제거 및 정답 제외
                 var distractorList: [String] = []
                 if !grammar.distractors.isEmpty {
-                    distractorList = grammar.distractors
-                        .components(separatedBy: ",")
-                        .map { $0.trimmingCharacters(in: .whitespaces) }
-                        .filter { !$0.isEmpty && $0 != correctAnswer }
+                    var seen = Set<String>([correctAnswer.lowercased()])
+                    for raw in grammar.distractors.components(separatedBy: ",") {
+                        let d = raw.trimmingCharacters(in: .whitespaces)
+                        if !d.isEmpty && seen.insert(d.lowercased()).inserted {
+                            distractorList.append(d)
+                        }
+                    }
                 }
 
                 // 오답이 3개 미만이면 보충
@@ -264,7 +304,7 @@ final class QuizViewModel {
                         category: grammar.category,
                         allGrammar: allGrammar
                     )
-                    for d in more where !distractorList.contains(d) && d != correctAnswer {
+                    for d in more where !distractorList.contains(where: { $0.caseInsensitiveCompare(d) == .orderedSame }) && d.caseInsensitiveCompare(correctAnswer) != .orderedSame {
                         distractorList.append(d)
                         if distractorList.count >= 3 { break }
                     }
@@ -353,10 +393,12 @@ final class QuizViewModel {
             allGrammar: allGrammar
         )
         let fallbacks = ["however","therefore","although","moreover","consequently","nevertheless"]
-        while distractors.count < 3 {
-            if let f = fallbacks.randomElement(), f != correctAnswer, !distractors.contains(f) {
+        for f in fallbacks.shuffled() {
+            guard distractors.count < 3 else { break }
+            if f.caseInsensitiveCompare(correctAnswer) != .orderedSame &&
+               !distractors.contains(where: { $0.caseInsensitiveCompare(f) == .orderedSame }) {
                 distractors.append(f)
-            } else { break }
+            }
         }
 
         var options = [correctAnswer] + Array(distractors.prefix(3))

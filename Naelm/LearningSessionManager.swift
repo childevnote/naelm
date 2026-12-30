@@ -148,10 +148,19 @@ final class LearningSessionManager {
             }
         }
 
+        // 사용자 문법 제한 시간 조회
+        let profilePredicate = #Predicate<UserProfile> { $0.userID == userID }
+        let grammarTimerSeconds = Double((try? context.fetch(FetchDescriptor<UserProfile>(predicate: profilePredicate)).first?.grammarTimerSeconds) ?? 15)
+
         // 대기 중인 문법 기록을 DB에 반영
         for record in pendingGrammar {
             // 응답시간 + 타임아웃 기반 0-5 품질 점수 계산
-            let quality = Self.grammarQuality(isCorrect: record.isCorrect, isTimeout: record.isTimeout, responseTime: record.responseTime)
+            let quality = Self.grammarQuality(
+                isCorrect: record.isCorrect,
+                isTimeout: record.isTimeout,
+                responseTime: record.responseTime,
+                timerDuration: grammarTimerSeconds
+            )
             SpacedRepetitionService.recordGrammarReview(
                 grammar: record.grammar,
                 quality: quality,
@@ -279,7 +288,7 @@ final class LearningSessionManager {
     /// 오늘의 UserActivity를 가져오거나 생성하여 세션 결과를 누적합니다.
     private func saveUserActivity(context: ModelContext) {
         let today = Calendar.current.startOfDay(for: Date())
-        let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: today)!
+        guard let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: today) else { return }
 
         // 오늘 날짜의 기존 기록 검색
         let predicate = #Predicate<UserActivity> {
@@ -299,9 +308,8 @@ final class LearningSessionManager {
                 context.insert(activity)
             }
         } catch {
-            AppLogger.session.error("Failed to fetch UserActivity: \(error)")
-            activity = UserActivity(userID: userID, activityDate: today)
-            context.insert(activity)
+            AppLogger.session.error("Failed to fetch UserActivity — skipping save to avoid duplicates: \(error)")
+            return
         }
 
         // 세션 결과 누적 (하루에 여러 세션 가능)
@@ -350,17 +358,19 @@ final class LearningSessionManager {
 
         guard delta != 0 else { return 0 }
 
+        let oldScore = profile.estimatedScore
         let newScore = GamificationService.applyScoreDelta(
-            currentScore: profile.estimatedScore,
+            currentScore: oldScore,
             delta: delta,
             targetScore: profile.targetScore
         )
+        let actualDelta = newScore - oldScore
         profile.estimatedScore = newScore
         profile.estimatedLevel = GamificationService.estimatedLevel(fromScore: newScore)
 
         try? context.save()
 
-        AppLogger.session.info("EstimatedScore updated: \(profile.estimatedScore - delta) → \(profile.estimatedScore) (delta: \(delta))")
-        return delta
+        AppLogger.session.info("EstimatedScore updated: \(oldScore) → \(newScore) (rawDelta: \(delta), actualDelta: \(actualDelta))")
+        return actualDelta
     }
 }

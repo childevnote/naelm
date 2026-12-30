@@ -8,6 +8,7 @@
 import SwiftUI
 
 struct GrammarQuizContentView: View {
+    @Environment(\.colorScheme) private var colorScheme
     let question: QuizQuestion
     let currentIndex: Int
     let totalCount: Int
@@ -35,8 +36,8 @@ struct GrammarQuizContentView: View {
                 VStack(spacing: 24) {
                     HStack {
                         Text("Q\(currentIndex + 1)/\(totalCount)")
-                            .font(.caption).fontWeight(.bold)
-                            .foregroundStyle(AppPalette.forest)
+                            .font(.captionBold)
+                            .foregroundStyle(AppColor.primary)
                         Spacer()
                     }
                     .padding(.horizontal, 24)
@@ -81,12 +82,13 @@ struct GrammarQuizContentView: View {
     }
 
     private var timerBar: some View {
-        GeometryReader { geo in
+        let safeDuration = max(1, timerDuration)
+        return GeometryReader { geo in
             ZStack(alignment: .leading) {
                 RoundedRectangle(cornerRadius: 3).fill(Color.gray.opacity(0.2)).frame(height: 5)
                 RoundedRectangle(cornerRadius: 3)
                     .fill(timerColor)
-                    .frame(width: geo.size.width * max(0, timerRemaining / timerDuration), height: 5)
+                    .frame(width: geo.size.width * max(0, min(1, timerRemaining / safeDuration)), height: 5)
                     .animation(.linear(duration: 0.1), value: timerRemaining)
             }
         }
@@ -95,17 +97,29 @@ struct GrammarQuizContentView: View {
     }
 
     private func sentenceView(_ sentence: String) -> some View {
-        HStack(spacing: 0) {
+        let cardSurface = colorScheme == .dark ? BrandTheme.cardBackgroundDark : Color.white
+        return HStack(spacing: 0) {
             FlowLayout(spacing: 4) {
-                ForEach(Array(sentence.split(separator: " ").enumerated()), id: \.offset) { _, word in
-                    if word == "___" {
-                        Text("______")
-                            .font(.pretendardBold(20))
-                            .foregroundStyle(.blue)
-                            .underline()
-                            .padding(.horizontal, 2)
+                ForEach(Array(sentence.split(separator: " ").enumerated()), id: \.offset) { _, token in
+                    let raw = String(token)
+                    if let range = raw.range(of: "___") {
+                        let prefix = String(raw[..<range.lowerBound])
+                        let suffix = String(raw[range.upperBound...])
+                        HStack(spacing: 0) {
+                            if !prefix.isEmpty {
+                                Text(prefix).font(.pretendardMedium(20))
+                            }
+                            Text("______")
+                                .font(.pretendardBold(20))
+                                .foregroundStyle(AppColor.primary)
+                                .underline()
+                            if !suffix.isEmpty {
+                                Text(suffix).font(.pretendardMedium(20))
+                            }
+                        }
+                        .padding(.horizontal, 2)
                     } else {
-                        Text(String(word))
+                        Text(raw)
                             .font(.pretendardMedium(20))
                             .padding(.horizontal, 1)
                     }
@@ -116,8 +130,12 @@ struct GrammarQuizContentView: View {
         .padding(20)
         .background(
             RoundedRectangle(cornerRadius: 16)
-                .fill(.background)
-                .shadow(color: .black.opacity(0.05), radius: 8, y: 2)
+                .fill(cardSurface)
+                .shadow(color: .black.opacity(colorScheme == .dark ? 0.3 : 0.06), radius: 8, y: 2)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16)
+                .stroke(Color.primary.opacity(0.08), lineWidth: 1)
         )
     }
 
@@ -130,16 +148,17 @@ struct GrammarQuizContentView: View {
             HStack {
                 Text(option)
                     .font(.pretendardMedium(16))
+                    .foregroundStyle(.primary)
 
                 Spacer()
 
                 if isAnswerRevealed {
                     if option == question.correctAnswer {
                         Image(systemName: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
+                            .foregroundStyle(AppPalette.success)
                     } else if option == selectedAnswer {
                         Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.red)
+                            .foregroundStyle(AppPalette.error)
                     }
                 }
             }
@@ -157,25 +176,26 @@ struct GrammarQuizContentView: View {
     }
 
     private func optionBackground(option: String) -> some ShapeStyle {
+        let baseSurface = colorScheme == .dark ? BrandTheme.cardBackgroundDark : Color.white
         guard isAnswerRevealed else {
-            return AnyShapeStyle(.background)
+            return AnyShapeStyle(baseSurface)
         }
         if option == question.correctAnswer {
-            return AnyShapeStyle(.green.opacity(0.15))
+            return AnyShapeStyle(AppPalette.success.opacity(0.18))
         } else if option == selectedAnswer {
-            return AnyShapeStyle(.red.opacity(0.15))
+            return AnyShapeStyle(AppPalette.error.opacity(0.18))
         }
-        return AnyShapeStyle(.background)
+        return AnyShapeStyle(baseSurface)
     }
 
     private func optionBorder(option: String) -> Color {
         guard isAnswerRevealed else {
-            return .clear
+            return Color.primary.opacity(0.08)
         }
         if option == question.correctAnswer {
-            return .green
+            return AppPalette.success
         } else if option == selectedAnswer {
-            return .red
+            return AppPalette.error
         }
         return .clear
     }
@@ -186,16 +206,16 @@ struct GrammarQuizContentView: View {
         return VStack(spacing: 16) {
             HStack {
                 Image(systemName: isCorrect ? "checkmark.circle.fill" : "xmark.circle.fill")
-                    .font(.title2)
+                    .font(.system(size: 22))
                 Text(isCorrect ? "정답입니다!" : "틀렸어요")
-                    .font(.headline)
+                    .font(.pretendardBold(17))
                 Spacer()
             }
-            .foregroundStyle(isCorrect ? .green : .red)
+            .foregroundStyle(isCorrect ? AppPalette.success : AppPalette.error)
             .padding(16)
             .background(
                 RoundedRectangle(cornerRadius: 12)
-                    .fill(isCorrect ? .green.opacity(0.1) : .red.opacity(0.1))
+                    .fill(isCorrect ? AppPalette.success.opacity(0.12) : AppPalette.error.opacity(0.12))
             )
 
             HStack(spacing: 12) {
@@ -203,16 +223,18 @@ struct GrammarQuizContentView: View {
                     onShowExplanation()
                 } label: {
                     Label("해설 보기", systemImage: "lightbulb")
+                        .font(.pretendardSemiBold(15))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 12)
                 }
                 .buttonStyle(.bordered)
+                .tint(AppColor.primary)
 
                 Button {
                     onNext()
                 } label: {
                     Text(currentIndex + 1 >= totalCount ? "결과 보기" : "다음 문제")
-                        .fontWeight(.semibold)
+                        .font(.pretendardSemiBold(15))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 12)
                 }

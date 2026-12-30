@@ -13,12 +13,18 @@ struct ContentView: View {
 }
 
 #Preview {
+    @Previewable @State var auth = AuthenticationManager()
     ContentView()
+        .environment(auth)
         .modelContainer(for: [
             Vocabulary.self,
             VocabularyMeaning.self,
             Grammar.self,
             LearningProgress.self,
             UserActivity.self,
+            UserProfile.self,
+            MonthlyScore.self,
+            Friendship.self,
+            BookmarkedWord.self,
         ], inMemory: true)
 }

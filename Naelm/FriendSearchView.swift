@@ -37,10 +37,14 @@ struct FriendSearchView: View {
     @State private var contactRecommendations: [PublicUserInfo] = []
     @State private var isSearching: Bool = false
     @State private var isLoadingContacts: Bool = false
-    @State private var searchError: String?
+    @State private var codeSearchError: String?
+    @State private var contactsError: String?
+    @State private var actionAlertError: String?
     @State private var pendingRequestIDs: Set<String> = []
+    @State private var addingFriendIDs: Set<String> = []
     @State private var existingFriendIDs: Set<String> = []
     @State private var showError: Bool = false
+    @State private var didCopyCode: Bool = false
 
     private var myFriendCode: String {
         guard let myID = authManager.userID else { return "" }
@@ -79,7 +83,7 @@ struct FriendSearchView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("닫기") { dismiss() }
-                        .foregroundStyle(AppPalette.forest)
+                        .foregroundStyle(AppColor.primary)
                 }
             }
             .onAppear {
@@ -88,7 +92,7 @@ struct FriendSearchView: View {
             .alert("오류", isPresented: $showError) {
                 Button("확인", role: .cancel) {}
             } message: {
-                Text(searchError ?? "알 수 없는 오류가 발생했어요")
+                Text(actionAlertError ?? "알 수 없는 오류가 발생했어요")
             }
         }
     }
@@ -102,16 +106,22 @@ struct FriendSearchView: View {
             HStack {
                 Text(myFriendCode)
                     .font(.pretendardBold(18))
-                    .foregroundStyle(AppPalette.forest)
+                    .foregroundStyle(AppColor.primary)
                 Spacer()
                 Button {
                     UIPasteboard.general.string = myFriendCode
+                    HapticManager.shared.playTap()
+                    withAnimation { didCopyCode = true }
+                    Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 1_500_000_000)
+                        withAnimation { didCopyCode = false }
+                    }
                 } label: {
-                    Label("복사", systemImage: "doc.on.doc")
+                    Label(didCopyCode ? "복사됨" : "복사", systemImage: didCopyCode ? "checkmark" : "doc.on.doc")
                         .font(.pretendardSemiBold(13))
                 }
                 .buttonStyle(.bordered)
-                .tint(AppPalette.forest)
+                .tint(AppColor.primary)
             }
         }
         .padding(14)
@@ -149,9 +159,9 @@ struct FriendSearchView: View {
 
             if isSearching {
                 Spacer()
-                ProgressView().tint(AppPalette.forest)
+                ProgressView().tint(AppColor.primary)
                 Spacer()
-            } else if let error = searchError {
+            } else if let error = codeSearchError {
                 Spacer()
                 Text(error)
                     .font(.subheadline)
@@ -164,6 +174,7 @@ struct FriendSearchView: View {
                     SearchResultRowView(
                         isAlreadyFriend: existingFriendIDs.contains(result.publicID),
                         isPending: pendingRequestIDs.contains(result.publicID),
+                        isAdding: addingFriendIDs.contains(result.publicID),
                         info: result,
                         onAddFriend: { addFriend(result) }
                     )
@@ -202,9 +213,9 @@ struct FriendSearchView: View {
 
             if isLoadingContacts {
                 Spacer()
-                ProgressView().tint(AppPalette.forest)
+                ProgressView().tint(AppColor.primary)
                 Spacer()
-            } else if let error = searchError {
+            } else if let error = contactsError {
                 Spacer()
                 Text(error)
                     .font(.subheadline)
@@ -218,9 +229,9 @@ struct FriendSearchView: View {
                     Image(systemName: "person.crop.circle.badge.clock")
                         .font(.system(size: 36))
                         .foregroundStyle(.secondary)
-                    Text("주변에 NAELM을 사용하는 친구가 아직 없어요")
+                    Text("추천할 친구를 찾지 못했어요")
                         .font(.pretendardSemiBold(14))
-                    Text("친구를 초대해서 같이 공부해보세요!")
+                    Text("연락처 기반 추천을 켜지 않은 회원은 친구 코드로 추가할 수 있어요.")
                         .font(.pretendard(12))
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -234,6 +245,7 @@ struct FriendSearchView: View {
                             SearchResultRowView(
                                 isAlreadyFriend: existingFriendIDs.contains(info.publicID),
                                 isPending: pendingRequestIDs.contains(info.publicID),
+                                isAdding: addingFriendIDs.contains(info.publicID),
                                 info: info,
                                 onAddFriend: { addFriend(info) }
                             )
@@ -253,30 +265,29 @@ struct FriendSearchView: View {
 
     private func lookupByCode() {
         let code = FriendService.normalizedFriendCode(friendCodeInput)
-        friendCodeInput = code
         guard code.count == 14 else {
             lookupResult = nil
-            searchError = "친구 코드 형식이 올바르지 않아요"
+            codeSearchError = "친구 코드 형식이 올바르지 않아요 (예: NAELM-12AB34CD)"
             return
         }
+        friendCodeInput = code
 
         isSearching = true
-        searchError = nil
+        codeSearchError = nil
         lookupResult = nil
         Task {
             do {
                 let user = try await FriendService.shared.lookupUser(friendCode: code)
-                
                 await MainActor.run {
                     guard let user else {
-                        searchError = "해당 코드의 사용자를 찾지 못했어요"
+                        codeSearchError = "해당 코드의 사용자를 찾지 못했어요"
                         isSearching = false
                         return
                     }
 
                     let myPublicID = authManager.userID.map { FriendService.publicID(from: $0) }
                     if user.publicID == myPublicID {
-                        searchError = "내 코드는 친구 추가 대상이 아니에요"
+                        codeSearchError = "내 코드는 친구 추가 대상이 아니에요"
                         lookupResult = nil
                     } else {
                         lookupResult = user
@@ -285,7 +296,7 @@ struct FriendSearchView: View {
                 }
             } catch {
                 await MainActor.run {
-                    searchError = "조회에 실패했어요. 잠시 후 다시 시도해주세요."
+                    codeSearchError = "조회에 실패했어요. 잠시 후 다시 시도해주세요."
                     isSearching = false
                 }
             }
@@ -295,7 +306,7 @@ struct FriendSearchView: View {
     private func loadContactRecommendations() {
         guard let myID = authManager.userID else { return }
         isLoadingContacts = true
-        searchError = nil
+        contactsError = nil
 
         Task {
             do {
@@ -306,11 +317,11 @@ struct FriendSearchView: View {
                 }
             } catch ContactRecommendationService.ContactError.denied {
                 await MainActor.run {
-                    searchError = "연락처 권한이 꺼져 있어요. 설정에서 권한을 허용해주세요."
+                    contactsError = "연락처 권한이 꺼져 있어요. 설정에서 권한을 허용해주세요."
                 }
             } catch {
                 await MainActor.run {
-                    searchError = "연락처 추천을 불러오지 못했어요"
+                    contactsError = "연락처 추천을 불러오지 못했어요"
                 }
             }
             await MainActor.run {
@@ -330,10 +341,13 @@ struct FriendSearchView: View {
     }
 
     private func addFriend(_ info: PublicUserInfo) {
-        guard let myID = authManager.userID else { return }
+        guard let myID = authManager.userID,
+              !addingFriendIDs.contains(info.publicID) else { return }
         let myNickname = fetchMyNickname()
+        addingFriendIDs.insert(info.publicID)
 
         Task {
+            defer { addingFriendIDs.remove(info.publicID) }
             do {
                 let alreadySent = try await FriendService.shared.hasPendingRequest(
                     fromUserID: myID,
@@ -363,7 +377,7 @@ struct FriendSearchView: View {
 
                 pendingRequestIDs.insert(info.publicID)
             } catch {
-                searchError = "친구 요청에 실패했어요. 다시 시도해주세요."
+                actionAlertError = "친구 요청에 실패했어요. 다시 시도해주세요."
                 showError = true
             }
         }
@@ -382,6 +396,7 @@ struct FriendSearchView: View {
 private struct SearchResultRowView: View {
     let isAlreadyFriend: Bool
     let isPending: Bool
+    var isAdding: Bool = false
     let info: PublicUserInfo
     let onAddFriend: () -> Void
 
@@ -449,15 +464,22 @@ private struct SearchResultRowView: View {
                 Button {
                     onAddFriend()
                 } label: {
-                    Text("친구 추가")
-                        .font(.pretendardSemiBold(13))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(
-                            Capsule().fill(AppPalette.forest)
-                        )
+                    Group {
+                        if isAdding {
+                            ProgressView().tint(.white)
+                        } else {
+                            Text("친구 추가")
+                                .font(.pretendardSemiBold(13))
+                        }
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(
+                        Capsule().fill(AppPalette.forest)
+                    )
                 }
+                .disabled(isAdding)
             }
         }
         .padding(14)

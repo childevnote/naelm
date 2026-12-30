@@ -17,31 +17,31 @@ struct OnboardingWelcomeView: View {
     private let tips: [AppTip] = [
         AppTip(
             icon: "rectangle.stack.fill",
-            color: .blue,
+            color: AppPalette.leaf,
             title: "스와이프로 단어 학습",
-            description: "카드를 좌우로 스와이프하거나\n버튼을 눌러 단어를 학습해요.\n맞으면 오른쪽, 모르면 왼쪽이에요!"
+            description: "카드를 좌우로 스와이프하거나\n버튼을 눌러 단어를 학습해요.\n알고 있으면 왼쪽, 학습할 단어는 오른쪽이에요!"
         ),
         AppTip(
             icon: "text.book.closed.fill",
-            color: .green,
+            color: AppPalette.mint,
             title: "문법 퀴즈 도전",
             description: "토익 빈출 문법 문제를 풀며\n실력을 키워보세요.\n정답 해설도 꼼꼼히 확인하세요!"
         ),
         AppTip(
             icon: "flame.fill",
-            color: .orange,
+            color: AppPalette.warning,
             title: "연속 학습으로 스트릭 쌓기",
             description: "매일 꾸준히 학습하면\n스트릭이 올라가고 XP를 획득해요.\n연속 기록을 유지해보세요!"
         ),
         AppTip(
             icon: "star.fill",
-            color: .yellow,
+            color: AppPalette.gold,
             title: "북마크로 단어 저장",
             description: "어려운 단어는 북마크해두고\n나중에 집중적으로 복습할 수 있어요."
         ),
         AppTip(
             icon: "person.2.fill",
-            color: AppPalette.forest,
+            color: AppColor.primary,
             title: "친구와 함께 경쟁",
             description: "친구를 추가하고\n학습 랭킹에서 경쟁해보세요.\n함께하면 더 재미있어요!"
         ),
@@ -69,7 +69,7 @@ struct OnboardingWelcomeView: View {
                         .font(.pretendardBold(28))
                         .foregroundStyle(
                             LinearGradient(
-                                colors: [AppPalette.forest, AppPalette.leaf],
+                                colors: [AppColor.primary, AppPalette.leaf],
                                 startPoint: .leading, endPoint: .trailing
                             )
                         )
@@ -90,13 +90,13 @@ struct OnboardingWelcomeView: View {
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
-            .frame(height: 220)
+            .frame(minHeight: 220, maxHeight: 280)
 
             // 페이지 인디케이터
             HStack(spacing: 6) {
                 ForEach(0..<tips.count, id: \.self) { i in
                     Capsule()
-                        .fill(i == currentPage ? AppPalette.forest : AppPalette.forest.opacity(0.2))
+                        .fill(i == currentPage ? AppColor.primary : AppColor.primary.opacity(0.25))
                         .frame(width: i == currentPage ? 20 : 6, height: 6)
                         .animation(.easeInOut(duration: 0.25), value: currentPage)
                 }

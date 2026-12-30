@@ -8754,10 +8754,10 @@
     "incorrectExample": "The finance department currently reviewed all expense reports submitted during the last quarter for discrepancies.",
     "tip": "currently / right now / at the moment → 현재진행(is/are + V-ing)",
     "category": "Tense",
-    "blankTarget": "is reviewing",
-    "distractors": "reviewed,will review,has reviewed",
+    "blankTarget": "is currently reviewing",
+    "distractors": "currently reviewed,will currently review,has currently reviewed",
     "quizType": "grammar",
-    "dataVersion": 3
+    "dataVersion": 8
   },
   {
     "grammarID": "gram_585",
@@ -9639,10 +9639,10 @@
     "incorrectExample": "In spite of it rained heavily, the outdoor charity event was attended by more than five hundred volunteers and community members.",
     "tip": "in spite of + 명사(구) / although + 주어 + 동사 (절) — 뒤의 구조로 구별",
     "category": "Preposition",
-    "blankTarget": "in spite of",
-    "distractors": "although,despite of,even though",
+    "blankTarget": "In spite of",
+    "distractors": "Although,Despite of,Even though",
     "quizType": "grammar",
-    "dataVersion": 1
+    "dataVersion": 8
   },
   {
     "grammarID": "gram_644",
@@ -12039,10 +12039,10 @@
     "incorrectExample": "The design proposal submitted by the marketing team was more detailed than our, so the client chose their.",
     "tip": "명사 없이 주어/목적어/보어 자리 → 소유대명사(mine/yours/ours/theirs). 명사 앞 수식어 자리 → 소유형용사(my/your/our/their).",
     "category": "Pronoun",
-    "blankTarget": "ours / theirs",
-    "distractors": "our / their,us / them,we / they",
+    "blankTarget": "ours",
+    "distractors": "our,us,we",
     "quizType": "grammar",
-    "dataVersion": 7
+    "dataVersion": 8
   },
   {
     "grammarID": "gram_804",
@@ -12099,10 +12099,10 @@
     "incorrectExample": "The factory will undergo scheduled maintenance during two weeks for the low-demand period in January.",
     "tip": "'for + 숫자 기간'(for two weeks / for six months). 'during + 특정 기간명'(during the conference / during Q3). 숫자 기간 앞에 'during' 사용은 오답.",
     "category": "Preposition",
-    "blankTarget": "for two weeks / during the low-demand period",
-    "distractors": "during two weeks / for the low-demand period,for two weeks / for the low-demand period,during two weeks / during the low-demand period",
+    "blankTarget": "for two weeks during",
+    "distractors": "during two weeks for,for two weeks for,during two weeks during",
     "quizType": "grammar",
-    "dataVersion": 7
+    "dataVersion": 8
   },
   {
     "grammarID": "gram_808",

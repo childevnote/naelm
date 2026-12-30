@@ -12,11 +12,13 @@ import SwiftUI
 struct FriendRowView: View {
     let friendship: Friendship
     let publicInfo: PublicUserInfo?  // CloudKit에서 조회한 정보, nil이면 로컬 데이터만 표시
+    var hasLoadedProfiles: Bool = false
 
     @Environment(\.colorScheme) private var colorScheme
 
     private var displayNickname: String {
-        friendship.friendNickname.isEmpty ? "알 수 없음" : friendship.friendNickname
+        if let nick = publicInfo?.nickname, !nick.isEmpty { return nick }
+        return friendship.friendNickname.isEmpty ? "알 수 없음" : friendship.friendNickname
     }
 
     private var avatarInitial: String {
@@ -54,7 +56,7 @@ struct FriendRowView: View {
                         .font(.pretendard(13))
                         .foregroundStyle(.secondary)
                 } else {
-                    Text("정보 로딩 중...")
+                    Text(hasLoadedProfiles ? "프로필 정보 없음" : "정보 로딩 중...")
                         .font(.pretendard(13))
                         .foregroundStyle(.secondary)
                 }
@@ -67,7 +69,7 @@ struct FriendRowView: View {
                 VStack(alignment: .trailing, spacing: 2) {
                     Text("\(info.totalXP)")
                         .font(.pretendardSemiBold(14))
-                        .foregroundStyle(AppPalette.forest)
+                        .foregroundStyle(AppColor.primary)
                     Text("XP")
                         .font(.pretendard(11))
                         .foregroundStyle(.secondary)
@@ -75,27 +77,7 @@ struct FriendRowView: View {
             }
         }
         .padding(14)
-        .background(
-            ZStack {
-                RoundedRectangle(cornerRadius: 18)
-                    .fill(.ultraThinMaterial)
-                RoundedRectangle(cornerRadius: 18)
-                    .fill(
-                        LinearGradient(
-                            colors: [AppPalette.forest.opacity(0.06), AppPalette.leaf.opacity(0.03), Color.clear],
-                            startPoint: .topLeading, endPoint: .bottomTrailing
-                        )
-                    )
-                RoundedRectangle(cornerRadius: 18)
-                    .stroke(
-                        LinearGradient(
-                            colors: [AppPalette.leaf.opacity(0.4), AppPalette.forest.opacity(0.15), AppPalette.leaf.opacity(0.2)],
-                            startPoint: .topLeading, endPoint: .bottomTrailing
-                        ),
-                        lineWidth: 1
-                    )
-            }
-        )
+        .glassCard(cornerRadius: 18, scheme: colorScheme)
     }
 }
 

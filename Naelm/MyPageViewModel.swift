@@ -92,6 +92,7 @@ final class MyPageViewModel {
         p.dailyGrammarGoal  = min(20, max(5,  8  + gap / 80))
         try? modelContext.save()
         profile = p
+        FriendSyncService.shared.syncPublicProfileIfNeeded(userID: p.userID, context: modelContext)
     }
 
     // MARK: - Reset Onboarding
@@ -107,23 +108,29 @@ final class MyPageViewModel {
     // MARK: - Delete Account
 
     /// 계정을 삭제합니다. (async — 호출 측에서 Task로 감쌀 것)
-    /// Sign in with Apple 사용자의 경우 Keychain에 저장된 authorizationCode로 토큰 취소를 시도합니다.
-    func deleteAccount() async {
-        guard let userID = authManager.userID else { return }
+    /// 반환값: Apple 토큰 철회 성공 여부 (게스트/개발 계정은 true)
+    @discardableResult
+    func deleteAccount() async -> Bool {
+        guard let userID = authManager.userID else { return true }
+        var revokeSucceeded = true
 
         // Apple Sign In 토큰 취소 (App Store Guideline 5.1.1 iv 필수)
         if !userID.hasPrefix("guest_") && !userID.hasPrefix("dev_user_") {
-            if let authCode = KeychainHelper.read(key: KeychainHelper.authCodeKey) {
+            let authCode = KeychainHelper.read(key: KeychainHelper.authCodeKey)
+            if let authCode {
                 AppLogger.auth.info("Requesting Apple token revocation (authCode length: \(authCode.count))")
-                await AppleTokenServerClient.revoke(userID: userID, authorizationCode: authCode)
             } else {
-                AppLogger.auth.warning("No authorizationCode found — skipping Apple token revocation")
-                await AppleTokenServerClient.revoke(userID: userID, authorizationCode: nil)
+                AppLogger.auth.warning("No authorizationCode found — attempting server revocation with stored refresh token")
             }
+            revokeSucceeded = await AppleTokenServerClient.revoke(userID: userID, authorizationCode: authCode)
             await FriendService.shared.deletePublicData(for: userID)
+            try? await ICloudProgressBackupService.shared.deleteBackup(userID: userID)
         }
 
+        NotificationService.shared.cancelDailyReminder()
+        UserDefaults.standard.removeObject(forKey: "naelm.guest_id")
         performLocalDeletion(userID: userID)
+        return revokeSucceeded
     }
 
     // MARK: - Private Helpers

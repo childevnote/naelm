@@ -26,6 +26,7 @@ struct FriendTabView: View {
     @State private var pendingRequestCount: Int = 0
     @State private var pendingChallengeCount: Int = 0
     @State private var friendPublicInfos: [String: PublicUserInfo] = [:]  // publicID → 공개 정보
+    @State private var hasLoadedProfiles: Bool = false
 
     /// 현재 친구 목록 (isFriend && !isBlocked)
     @Query private var allFriendships: [Friendship]
@@ -104,15 +105,15 @@ struct FriendTabView: View {
                     ZStack(alignment: .topTrailing) {
                         Image(systemName: "flame.circle")
                             .font(.system(size: 22))
-                            .foregroundStyle(AppPalette.forest)
+                            .foregroundStyle(AppColor.primary)
                             .padding(10)
 
                         if pendingChallengeCount > 0 {
                             Text("\(pendingChallengeCount)")
-                                .font(.system(size: 11, weight: .bold))
+                                .font(.pretendardBold(11))
                                 .foregroundStyle(.white)
                                 .padding(4)
-                                .background(Circle().fill(Color.red))
+                                .background(Circle().fill(AppPalette.error))
                                 .offset(x: 4, y: -4)
                         }
                     }
@@ -125,15 +126,15 @@ struct FriendTabView: View {
                     ZStack(alignment: .topTrailing) {
                         Image(systemName: "person.badge.plus")
                             .font(.system(size: 22))
-                            .foregroundStyle(AppPalette.forest)
+                            .foregroundStyle(AppColor.primary)
                             .padding(10)
 
                         if pendingRequestCount > 0 {
                             Text("\(pendingRequestCount)")
-                                .font(.system(size: 11, weight: .bold))
+                                .font(.pretendardBold(11))
                                 .foregroundStyle(.white)
                                 .padding(4)
-                                .background(Circle().fill(Color.red))
+                                .background(Circle().fill(AppPalette.error))
                                 .offset(x: 4, y: -4)
                         }
                     }
@@ -151,7 +152,8 @@ struct FriendTabView: View {
                         NavigationLink(destination: FriendDetailView(friendship: friendship)) {
                             FriendRowView(
                                 friendship: friendship,
-                                publicInfo: friendPublicInfos[FriendService.publicID(from: friendship.friendID)]
+                                publicInfo: friendPublicInfos[FriendService.publicID(from: friendship.friendID)],
+                                hasLoadedProfiles: hasLoadedProfiles
                             )
                         }
                         .buttonStyle(.plain)
@@ -166,12 +168,16 @@ struct FriendTabView: View {
             loadFriendPublicInfos()
             syncAcceptedOutgoingRequestsIfNeeded()
         }
+        .onChange(of: friends.map(\.friendID)) { _, _ in
+            loadFriendPublicInfos()
+        }
         .sheet(isPresented: $showFriendSearch) {
             FriendSearchView()
                 .environment(authManager)
         }
         .sheet(isPresented: $showFriendRequests, onDismiss: {
             loadPendingCount()
+            loadFriendPublicInfos()
         }) {
             FriendRequestListView()
                 .environment(authManager)
@@ -181,12 +187,6 @@ struct FriendTabView: View {
         }) {
             StreakChallengeInboxView()
                 .environment(authManager)
-        }
-        .refreshable {
-            loadPendingCount()
-            loadPendingChallengeCount()
-            syncAcceptedOutgoingRequestsIfNeeded()
-            await loadFriendPublicInfosAsync()
         }
     }
 
@@ -256,7 +256,10 @@ struct FriendTabView: View {
     @MainActor
     private func loadFriendPublicInfosAsync() async {
         let friendIDs = friends.map { FriendService.publicID(from: $0.friendID) }
-        guard !friendIDs.isEmpty else { return }
+        guard !friendIDs.isEmpty else {
+            hasLoadedProfiles = true
+            return
+        }
         do {
             let infos = try await FriendService.shared.fetchPublicProfiles(userIDs: friendIDs)
             for info in infos {
@@ -265,6 +268,7 @@ struct FriendTabView: View {
         } catch {
             AppLogger.friend.warning("Failed to fetch friend public profiles: \(error.localizedDescription)")
         }
+        hasLoadedProfiles = true
     }
 
     private func fetchMyNickname() -> String {
@@ -287,6 +291,9 @@ private struct StreakChallengeInboxView: View {
 
     @State private var requests: [StreakChallengeInfo] = []
     @State private var isLoading = true
+    @State private var loadError: String? = nil
+    @State private var actionError: String? = nil
+    @State private var processingIDs: Set<String> = []
 
     var body: some View {
         NavigationStack {
@@ -294,7 +301,19 @@ private struct StreakChallengeInboxView: View {
                 AppGradient.background(scheme: colorScheme).ignoresSafeArea()
                 Group {
                     if isLoading {
-                        ProgressView().tint(AppPalette.forest)
+                        ProgressView().tint(AppColor.primary)
+                    } else if let loadError {
+                        VStack(spacing: 12) {
+                            Image(systemName: "exclamationmark.triangle")
+                                .font(.system(size: 36))
+                                .foregroundStyle(.secondary)
+                            Text(loadError)
+                                .font(.pretendardMedium(14))
+                                .foregroundStyle(.secondary)
+                            Button("다시 시도") { loadRequests() }
+                                .buttonStyle(.bordered)
+                                .tint(AppColor.primary)
+                        }
                     } else if requests.isEmpty {
                         VStack(spacing: 10) {
                             Image(systemName: "flame")
@@ -322,15 +341,21 @@ private struct StreakChallengeInboxView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("닫기") { dismiss() }
-                        .foregroundStyle(AppPalette.forest)
+                        .foregroundStyle(AppColor.primary)
                 }
             }
             .onAppear { loadRequests() }
+            .alert("오류", isPresented: Binding(get: { actionError != nil }, set: { if !$0 { actionError = nil } })) {
+                Button("확인", role: .cancel) {}
+            } message: {
+                Text(actionError ?? "")
+            }
         }
     }
 
     private func challengeRow(_ request: StreakChallengeInfo) -> some View {
-        HStack(spacing: 10) {
+        let isProcessing = processingIDs.contains(request.recordName)
+        return HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(request.challengerNickname)
                     .font(.pretendardSemiBold(15))
@@ -345,12 +370,14 @@ private struct StreakChallengeInboxView: View {
             .font(.pretendardSemiBold(12))
             .buttonStyle(.borderedProminent)
             .tint(AppPalette.forest)
+            .disabled(isProcessing)
 
             Button("거절") {
                 update(request, status: "declined")
             }
             .font(.pretendardSemiBold(12))
             .buttonStyle(.bordered)
+            .disabled(isProcessing)
         }
         .padding(14)
         .glassCard(cornerRadius: 16, scheme: colorScheme)
@@ -362,16 +389,28 @@ private struct StreakChallengeInboxView: View {
             return
         }
         isLoading = true
+        loadError = nil
         Task {
-            requests = (try? await FriendService.shared.fetchPendingStreakChallenges(toUserID: myID)) ?? []
+            do {
+                requests = try await FriendService.shared.fetchPendingStreakChallenges(toUserID: myID)
+            } catch {
+                loadError = "대결 요청을 불러오지 못했어요."
+            }
             isLoading = false
         }
     }
 
     private func update(_ request: StreakChallengeInfo, status: String) {
+        guard !processingIDs.contains(request.recordName) else { return }
+        processingIDs.insert(request.recordName)
         Task {
-            try? await FriendService.shared.updateStreakChallengeStatus(recordName: request.recordName, status: status)
-            requests.removeAll { $0.recordName == request.recordName }
+            defer { processingIDs.remove(request.recordName) }
+            do {
+                try await FriendService.shared.updateStreakChallengeStatus(recordName: request.recordName, status: status)
+                requests.removeAll { $0.recordName == request.recordName }
+            } catch {
+                actionError = "처리에 실패했어요. 잠시 후 다시 시도해주세요."
+            }
         }
     }
 }
